@@ -22,5 +22,7 @@ targets:
     info:
       path: SleepWatch/Info.plist
       properties:
-        UIBackgroundModes: [audio]
+        # processing：論壇回報可讓 SoundAnalysis 在鎖屏後改用 CPU 繼續分析
+        UIBackgroundModes: [audio, processing]
+        BGTaskSchedulerPermittedIdentifiers: [com.wen.sleepwatch.analysis]
         CFBundleDisplayName: SleepWatch
