@@ -10,7 +10,6 @@ final class SleepMonitor: NSObject, ObservableObject {
     @Published private(set) var current: SleepSession?
     @Published private(set) var lastLabel: String = "—"
     @Published private(set) var lastConfidence: Double = 0
-    @Published var log: [String] = []
 
     /// 判定為事件的信心門檻
     var threshold: Double = 0.6
@@ -147,9 +146,7 @@ final class SleepMonitor: NSObject, ObservableObject {
     }
 
     private func append(_ s: String) {
-        let t = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)
-        log.append("[\(t)] \(s)")
-        if log.count > 300 { log.removeFirst(log.count - 300) }
+        AppLog.shared.append(s)
     }
 }
 
@@ -164,7 +161,7 @@ final class ResultsObserver: NSObject, SNResultsObserving {
         onResult(top.identifier, top.confidence)
     }
     func request(_ request: SNRequest, didFailWithError error: Error) {
-        print("SoundAnalysis error: \(error)")
+        AppLog.post("SoundAnalysis 錯誤：\(error.localizedDescription)")
     }
 }
 
