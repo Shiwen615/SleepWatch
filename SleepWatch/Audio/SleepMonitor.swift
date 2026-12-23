@@ -12,8 +12,8 @@ final class SleepMonitor: NSObject, ObservableObject {
     @Published private(set) var lastLabel: String = "—"
     @Published private(set) var lastConfidence: Double = 0
 
-    /// 判定為事件的信心門檻
-    var threshold: Double = 0.6
+    /// 各類別的信心門檻（開始監測時從設定讀取）
+    private var thresholds: [String: Double] = [:]
     /// 事件結束後多久沒再偵測到就關閉事件（秒）
     let eventGap: TimeInterval = 4
     let clipLength: TimeInterval = 10
@@ -51,6 +51,12 @@ final class SleepMonitor: NSObject, ObservableObject {
 
     private func begin() {
         lastRestart = Date()
+        thresholds = Dictionary(uniqueKeysWithValues: TrackedSound.allCases.map {
+            ($0.rawValue, AppSettings.threshold(for: $0))
+        })
+        append("門檻：" + TrackedSound.allCases.map {
+            "\($0.rawValue)=\(String(format: "%.2f", thresholds[$0.rawValue] ?? 0))"
+        }.joined(separator: " "))
         do {
             try configureSession()
             try startPipeline()
@@ -120,9 +126,14 @@ final class SleepMonitor: NSObject, ObservableObject {
         let request = try SNClassifySoundRequest(classifierIdentifier: .version1)
         request.windowDuration = CMTime(seconds: 1.5, preferredTimescale: 48_000)
         request.overlapFactor = 0.5
+        if observer == nil {
+            let known = Set(request.knownClassifications)
+            let missing = TrackedSound.allCases.map(\.rawValue).filter { !known.contains($0) }
+            append("分類器共 \(known.count) 類" + (missing.isEmpty ? "，追蹤類別都支援" : "，不支援：\(missing.joined(separator: ","))"))
+        }
 
-        let obs = observer ?? ResultsObserver { label, conf in
-            Task { @MainActor [weak self] in self?.handle(label: label, confidence: conf) }
+        let obs = observer ?? ResultsObserver { results in
+            Task { @MainActor [weak self] in self?.handle(results: results) }
         }
         try analyzer.add(request, withObserver: obs)
         observer = obs
@@ -272,10 +283,12 @@ final class SleepMonitor: NSObject, ObservableObject {
 
     // MARK: - 事件處理
 
-    private func handle(label: String, confidence: Double) {
+    /// results：信心最高的前 3 個分類（由高到低）
+    private func handle(results: [(String, Double)]) {
+        guard let top = results.first else { return }
         resultCount += 1
-        lastLabel = label
-        lastConfidence = confidence
+        lastLabel = top.0
+        lastConfidence = top.1
         let now = Date()
 
         // 關閉逾時的事件
@@ -284,8 +297,13 @@ final class SleepMonitor: NSObject, ObservableObject {
             openEvents[key] = nil
         }
 
-        guard TrackedSound(rawValue: label) != nil, confidence >= threshold else { return }
+        for (label, confidence) in results {
+            guard let limit = thresholds[label], confidence >= limit else { continue }
+            record(label: label, confidence: confidence, at: now)
+        }
+    }
 
+    private func record(label: String, confidence: Double, at now: Date) {
         if var e = openEvents[label] {
             e.end = now
             e.peakConfidence = max(e.peakConfidence, confidence)
@@ -328,15 +346,16 @@ enum MonitorError: LocalizedError {
     }
 }
 
-/// SoundAnalysis 結果回呼，只回傳信心最高的分類
+/// SoundAnalysis 結果回呼，回傳信心最高的前 3 個分類
 final class ResultsObserver: NSObject, SNResultsObserving {
-    let onResult: (String, Double) -> Void
-    init(onResult: @escaping (String, Double) -> Void) { self.onResult = onResult }
+    let onResult: ([(String, Double)]) -> Void
+    init(onResult: @escaping ([(String, Double)]) -> Void) { self.onResult = onResult }
 
     func request(_ request: SNRequest, didProduce result: SNResult) {
-        guard let r = result as? SNClassificationResult,
-              let top = r.classifications.first else { return }
-        onResult(top.identifier, top.confidence)
+        guard let r = result as? SNClassificationResult else { return }
+        let top = r.classifications.prefix(3).map { ($0.identifier, $0.confidence) }
+        guard !top.isEmpty else { return }
+        onResult(top)
     }
     func request(_ request: SNRequest, didFailWithError error: Error) {
         AppLog.post("SoundAnalysis 錯誤：\(error.localizedDescription)")
