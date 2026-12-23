@@ -18,6 +18,39 @@ final class SessionStore: ObservableObject {
     init() {
         load()
         recoverUnfinished()
+        pruneClips(olderThanDays: AppSettings.clipRetentionDays)
+    }
+
+    /// 刪除超過保存天數的片段（事件保留，clipFile 設為 nil），以及沒有被任何事件引用的孤兒檔
+    func pruneClips(olderThanDays days: Int) {
+        let cutoff = Date().addingTimeInterval(-Double(days) * 86_400)
+        let fm = FileManager.default
+        var removed = 0
+        for i in sessions.indices {
+            for j in sessions[i].events.indices {
+                let e = sessions[i].events[j]
+                guard let f = e.clipFile, e.start < cutoff else { continue }
+                try? fm.removeItem(at: Self.clipsDir.appendingPathComponent(f))
+                sessions[i].events[j].clipFile = nil
+                removed += 1
+            }
+        }
+        // 孤兒檔：沒有任何事件引用、且修改時間早於 1 天前（避免刪到監測中尚未快照的片段）
+        let referenced = Set(sessions.flatMap { $0.events.compactMap(\.clipFile) })
+        let orphanCutoff = Date().addingTimeInterval(-86_400)
+        let files = (try? fm.contentsOfDirectory(at: Self.clipsDir,
+                                                 includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        var orphans = 0
+        for url in files where !referenced.contains(url.lastPathComponent) {
+            let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            if modified < orphanCutoff {
+                try? fm.removeItem(at: url)
+                orphans += 1
+            }
+        }
+        if removed > 0 { persist() }
+        let remaining = files.count - orphans - removed
+        AppLog.shared.append("片段清理：保存 \(days) 天，刪除過期 \(removed) 段、孤兒 \(orphans) 個，剩約 \(max(remaining, 0)) 個檔案")
     }
 
     /// 上次監測中 App 被關掉：以最後快照時間作結並標記為中斷
