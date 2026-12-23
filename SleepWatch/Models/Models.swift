@@ -10,6 +10,19 @@ struct SoundEvent: Codable, Identifiable, Hashable {
     var clipFile: String?      // Documents/clips/ 底下的檔名
 }
 
+/// 30 秒的體動彙整
+struct MotionEpoch: Codable, Hashable {
+    var start: Date
+    var duration: TimeInterval
+    /// 平均每個樣本的加速度幅度變化（milli-g），越大代表動得越多
+    var activity: Double
+    /// 最大單次變化（milli-g）
+    var peak: Double
+    /// 變化超過門檻的樣本數
+    var moves: Int
+    var samples: Int
+}
+
 /// 一晚的監測紀錄
 struct SleepSession: Codable, Identifiable, Hashable {
     var id = UUID()
@@ -20,6 +33,8 @@ struct SleepSession: Codable, Identifiable, Hashable {
     var lastSaved: Date?
     /// App 在監測中被關掉，由啟動時復原而成的紀錄
     var interrupted: Bool?
+    /// 體動紀錄（每 30 秒一筆）；舊紀錄沒有這個欄位
+    var motion: [MotionEpoch]?
 
     var duration: TimeInterval { (end ?? Date()).timeIntervalSince(start) }
 

@@ -29,8 +29,10 @@ struct MonitorView: View {
                 Text("已記錄 \(s.events.count) 個事件").foregroundStyle(.secondary)
                 Text("目前聲音：\(monitor.lastLabel) \(String(format: "%.2f", monitor.lastConfidence))")
                     .font(.caption).foregroundStyle(.secondary)
+                Text("體動：\(monitor.lastActivity.map { String(format: "%.1f mg", $0) } ?? "收集中…")")
+                    .font(.caption).foregroundStyle(.secondary)
             } else {
-                Text("把手機放在床邊、接上充電器").foregroundStyle(.secondary)
+                Text("把手機放在床墊上、枕頭旁，接上充電器").foregroundStyle(.secondary)
             }
             Spacer()
             Button {
@@ -98,6 +100,19 @@ struct SessionDetailView: View {
                 }
                 .chartXScale(domain: session.start...(session.end ?? Date()))
                 .frame(height: 180)
+            }
+            if let motion = session.motion, !motion.isEmpty {
+                Section("體動（milli-g）") {
+                    Chart(motion, id: \.start) { m in
+                        AreaMark(x: .value("時間", m.start),
+                                 y: .value("活動量", m.activity))
+                        .foregroundStyle(.teal.opacity(0.6))
+                        .interpolationMethod(.stepEnd)
+                    }
+                    .chartXScale(domain: session.start...(session.end ?? Date()))
+                    .frame(height: 140)
+                    LabeledContent("紀錄筆數", value: "\(motion.count)（每 30 秒）")
+                }
             }
             Section("統計") {
                 ForEach(TrackedSound.allCases, id: \.self) { t in

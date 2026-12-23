@@ -11,6 +11,8 @@ final class SleepMonitor: NSObject, ObservableObject {
     @Published private(set) var current: SleepSession?
     @Published private(set) var lastLabel: String = "—"
     @Published private(set) var lastConfidence: Double = 0
+    /// 最近一個體動 epoch 的活動量（milli-g）
+    @Published private(set) var lastActivity: Double?
 
     /// 各類別的信心門檻（開始監測時從設定讀取）
     private var thresholds: [String: Double] = [:]
@@ -43,8 +45,13 @@ final class SleepMonitor: NSObject, ObservableObject {
     private var clipsTonight = 0
     private var recentClips: [String: [Date]] = [:]
 
+    private var motion: MotionRecorder!
+
     override init() {
         super.init()
+        motion = MotionRecorder { epoch in
+            Task { @MainActor [weak self] in self?.addEpoch(epoch) }
+        }
         tap.onClipFinished = { url in
             let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
             AppLog.post("片段完成 \(url.lastPathComponent) \(size / 1024) KB")
@@ -88,6 +95,13 @@ final class SleepMonitor: NSObject, ObservableObject {
         resultCount = 0
         clipsTonight = 0
         recentClips = [:]
+        lastActivity = nil
+        current?.motion = []
+        if motion.start() {
+            append("體動紀錄啟動（\(Int(MotionRecorder.sampleRate)) Hz，每 \(Int(MotionRecorder.epochLength)) 秒一筆）")
+        } else {
+            append("這台裝置沒有加速度計，略過體動紀錄")
+        }
         observeSystemEvents()
         startWatchdog()
         UIApplicationIdle.disable()
@@ -108,6 +122,7 @@ final class SleepMonitor: NSObject, ObservableObject {
         guard isRunning else { return }
         stopWatchdog()
         removeSystemObservers()
+        motion.stop()
         teardownPipeline()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         // 關閉所有未結束的事件
@@ -294,8 +309,21 @@ final class SleepMonitor: NSObject, ObservableObject {
         }
         if watchdogTicks % heartbeatEvery == 0 {
             let events = (current?.events.count ?? 0) + openEvents.count
+            let epochs = current?.motion ?? []
+            let recent = epochs.suffix(20)
+            let avg = recent.isEmpty ? 0 : recent.map(\.activity).reduce(0, +) / Double(recent.count)
+            let moves = recent.map(\.moves).reduce(0, +)
             append("心跳：buffers=\(count) 分類=\(resultCount) 事件=\(events) 最近=\(lastLabel) \(String(format: "%.2f", lastConfidence))")
+            append("體動：epochs=\(epochs.count) 近10分平均=\(String(format: "%.1f", avg))mg 動作=\(moves)")
         }
+    }
+
+    // MARK: - 體動
+
+    private func addEpoch(_ epoch: MotionEpoch) {
+        guard isRunning, current != nil else { return }
+        current?.motion?.append(epoch)
+        lastActivity = epoch.activity
     }
 
     // MARK: - 事件處理
