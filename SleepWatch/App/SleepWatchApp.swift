@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @main
 struct SleepWatchApp: App {
@@ -7,7 +8,7 @@ struct SleepWatchApp: App {
 
     init() {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
-        AppLog.shared.append("App 啟動 v\(version) run #\(BuildInfo.run) (\(BuildInfo.commit))")
+        AppLog.shared.append("App 啟動 v\(version) run #\(BuildInfo.run) (\(BuildInfo.commit))，iOS \(UIDevice.current.systemVersion)，\(UIDevice.current.model)")
     }
 
     var body: some Scene {

@@ -34,6 +34,14 @@ final class SleepMonitor: NSObject, ObservableObject {
     private var restartAttempts = 0
     private var lastRestart = Date.distantPast
     private var resultCount = 0
+    private var lastResultCountAtTick = 0
+    private var classifyRequest: SNClassifySoundRequest?
+    private var analyzerFormat: AVAudioFormat?
+    private var analysisFailures = 0
+    private var analyzerRebuilds = 0
+    private var lastAnalyzerRebuild = Date.distantPast
+    /// 重建 analyzer 當下的分類數；之後若增加代表分類恢復
+    private var resultsAtRebuild: Int?
 
     // 事件狀態
     private var openEvents: [String: SoundEvent] = [:]
@@ -83,7 +91,7 @@ final class SleepMonitor: NSObject, ObservableObject {
             try configureSession()
             try startPipeline()
         } catch {
-            append("啟動失敗：\(error.localizedDescription)")
+            append("啟動失敗：\(Self.describe(error))")
             teardownPipeline()
             return
         }
@@ -93,6 +101,11 @@ final class SleepMonitor: NSObject, ObservableObject {
         watchdogTicks = 0
         lastBufferCount = 0
         resultCount = 0
+        lastResultCountAtTick = 0
+        analysisFailures = 0
+        analyzerRebuilds = 0
+        lastAnalyzerRebuild = .distantPast
+        resultsAtRebuild = nil
         clipsTonight = 0
         recentClips = [:]
         lastActivity = nil
@@ -154,28 +167,69 @@ final class SleepMonitor: NSObject, ObservableObject {
         guard format.sampleRate > 0, format.channelCount > 0 else {
             throw MonitorError.noInput
         }
-        let analyzer = SNAudioStreamAnalyzer(format: format)
-        let request = try SNClassifySoundRequest(classifierIdentifier: .version1)
-        request.windowDuration = CMTime(seconds: 1.5, preferredTimescale: 48_000)
-        request.overlapFactor = 0.5
-        if observer == nil {
-            let known = Set(request.knownClassifications)
-            let missing = TrackedSound.allCases.map(\.rawValue).filter { !known.contains($0) }
-            append("分類器共 \(known.count) 類" + (missing.isEmpty ? "，追蹤類別都支援" : "，不支援：\(missing.joined(separator: ","))"))
-        }
-
-        let obs = observer ?? ResultsObserver { results in
-            Task { @MainActor [weak self] in self?.handle(results: results) }
-        }
-        try analyzer.add(request, withObserver: obs)
-        observer = obs
-        tap.setAnalyzer(analyzer)
+        analyzerFormat = format
+        try installAnalyzer(format: format)
 
         input.installTap(onBus: 0, bufferSize: 8192, format: format,
                          block: Self.makeTapBlock(tap))
         engine.prepare()
         try engine.start()
         append("音訊 pipeline 啟動：\(Int(format.sampleRate)) Hz / \(format.channelCount) ch，路徑 \(Self.routeDescription())")
+    }
+
+    /// 建立新的 analyzer 換給 tap。request 只在第一次（前景）建立並重複使用，
+    /// 因為有回報在背景建立 SNClassifySoundRequest 會當掉。
+    private func installAnalyzer(format: AVAudioFormat) throws {
+        let request: SNClassifySoundRequest
+        if let r = classifyRequest {
+            request = r
+        } else {
+            request = try SNClassifySoundRequest(classifierIdentifier: .version1)
+            request.windowDuration = CMTime(seconds: 1.5, preferredTimescale: 48_000)
+            request.overlapFactor = 0.5
+            classifyRequest = request
+            let known = Set(request.knownClassifications)
+            let missing = TrackedSound.allCases.map(\.rawValue).filter { !known.contains($0) }
+            append("分類器共 \(known.count) 類" + (missing.isEmpty ? "，追蹤類別都支援" : "，不支援：\(missing.joined(separator: ","))"))
+        }
+        let obs = observer ?? ResultsObserver(
+            onResult: { results in
+                Task { @MainActor [weak self] in self?.handle(results: results) }
+            },
+            onFailure: { detail in
+                Task { @MainActor [weak self] in self?.handleAnalysisFailure(detail) }
+            })
+        observer = obs
+        let analyzer = SNAudioStreamAnalyzer(format: format)
+        try analyzer.add(request, withObserver: obs)
+        tap.setAnalyzer(analyzer)
+    }
+
+    /// SoundAnalysis 失敗（常見於鎖屏後背景不允許用 GPU）：記錄完整錯誤並重建 analyzer
+    private func handleAnalysisFailure(_ detail: String) {
+        analysisFailures += 1
+        append("SoundAnalysis 失敗 #\(analysisFailures)（\(Self.appStateDescription())）：\(detail)")
+        guard isRunning else { return }
+        rebuildAnalyzer(reason: "分析失敗")
+    }
+
+    /// 只換 analyzer，不動 engine 與 tap。30 秒內最多一次，避免連續失敗時狂重建。
+    private func rebuildAnalyzer(reason: String) {
+        guard isRunning, let format = analyzerFormat else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastAnalyzerRebuild) >= 30 else {
+            append("略過重建 analyzer（30 秒內已重建過）")
+            return
+        }
+        lastAnalyzerRebuild = now
+        analyzerRebuilds += 1
+        resultsAtRebuild = resultCount
+        do {
+            try installAnalyzer(format: format)
+            append("已重建 analyzer #\(analyzerRebuilds)（\(reason)，\(Self.appStateDescription())）")
+        } catch {
+            append("重建 analyzer 失敗：\(Self.describe(error))")
+        }
     }
 
     /// 在 nonisolated 環境建立 tap block，確保它不會被推斷成 MainActor
@@ -205,7 +259,7 @@ final class SleepMonitor: NSObject, ObservableObject {
             append("已恢復監測")
         } catch {
             restartAttempts += 1
-            append("恢復失敗（第 \(restartAttempts) 次）：\(error.localizedDescription)")
+            append("恢復失敗（第 \(restartAttempts) 次）：\(Self.describe(error))")
             // 看門狗會在下一輪繼續嘗試
         }
     }
@@ -215,6 +269,7 @@ final class SleepMonitor: NSObject, ObservableObject {
     private func observeSystemEvents() {
         let nc = NotificationCenter.default
         let session = AVAudioSession.sharedInstance()
+        observeAppState()
 
         notificationTokens.append(nc.addObserver(
             forName: AVAudioSession.interruptionNotification, object: session, queue: .main
@@ -257,6 +312,21 @@ final class SleepMonitor: NSObject, ObservableObject {
                 self?.restartPipeline(reason: "媒體服務重置", recreateEngine: true)
             }
         })
+    }
+
+    private func observeAppState() {
+        let nc = NotificationCenter.default
+        let names: [(Notification.Name, String)] = [
+            (UIApplication.didEnterBackgroundNotification, "進入背景"),
+            (UIApplication.willEnterForegroundNotification, "回到前景"),
+            (UIApplication.protectedDataWillBecomeUnavailableNotification, "裝置上鎖（資料保護啟用）"),
+            (UIApplication.protectedDataDidBecomeAvailableNotification, "裝置解鎖"),
+        ]
+        for (name, text) in names {
+            notificationTokens.append(nc.addObserver(forName: name, object: nil, queue: .main) { _ in
+                Task { @MainActor [weak self] in self?.append("App 狀態：\(text)") }
+            })
+        }
     }
 
     private func removeSystemObservers() {
@@ -307,13 +377,19 @@ final class SleepMonitor: NSObject, ObservableObject {
             restartPipeline(reason: "看門狗", recreateEngine: restartAttempts >= 2)
             return
         }
+        if resultCount == lastResultCountAtTick {
+            append("看門狗：音訊有進來但 60 秒沒有分類結果（\(Self.appStateDescription())）")
+            rebuildAnalyzer(reason: "分類停擺")
+        }
+        lastResultCountAtTick = resultCount
+
         if watchdogTicks % heartbeatEvery == 0 {
             let events = (current?.events.count ?? 0) + openEvents.count
             let epochs = current?.motion ?? []
             let recent = epochs.suffix(20)
             let avg = recent.isEmpty ? 0 : recent.map(\.activity).reduce(0, +) / Double(recent.count)
             let moves = recent.map(\.moves).reduce(0, +)
-            append("心跳：buffers=\(count) 分類=\(resultCount) 事件=\(events) 最近=\(lastLabel) \(String(format: "%.2f", lastConfidence))")
+            append("心跳（\(Self.appStateDescription())）：buffers=\(count) 分類=\(resultCount) 事件=\(events) 失敗=\(analysisFailures) 重建=\(analyzerRebuilds) 最近=\(lastLabel) \(String(format: "%.2f", lastConfidence))")
             append("體動：epochs=\(epochs.count) 近10分平均=\(String(format: "%.1f", avg))mg 動作=\(moves)")
         }
     }
@@ -332,6 +408,10 @@ final class SleepMonitor: NSObject, ObservableObject {
     private func handle(results: [(String, Double)]) {
         guard let top = results.first else { return }
         resultCount += 1
+        if let base = resultsAtRebuild, resultCount > base {
+            resultsAtRebuild = nil
+            append("分類已恢復（\(Self.appStateDescription())）")
+        }
         lastLabel = top.0
         lastConfidence = top.1
         let now = Date()
@@ -395,6 +475,28 @@ final class SleepMonitor: NSObject, ObservableObject {
         AppLog.shared.append(s)
     }
 
+    private static func appStateDescription() -> String {
+        switch UIApplication.shared.applicationState {
+        case .active: return "前景"
+        case .inactive: return "非作用中"
+        case .background: return "背景"
+        @unknown default: return "未知"
+        }
+    }
+
+    /// NSError 的完整資訊（domain、code、underlying），localizedDescription 常常只有 "Error"
+    nonisolated static func describe(_ error: Error) -> String {
+        let ns = error as NSError
+        var parts = ["\(ns.domain) code=\(ns.code)", ns.localizedDescription]
+        if let reason = ns.localizedFailureReason { parts.append("reason=\(reason)") }
+        if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? NSError {
+            parts.append("underlying=\(underlying.domain) code=\(underlying.code) \(underlying.localizedDescription)")
+        }
+        let extra = ns.userInfo.filter { $0.key != NSUnderlyingErrorKey && $0.key != NSLocalizedDescriptionKey }
+        if !extra.isEmpty { parts.append("userInfo=\(extra)") }
+        return parts.joined(separator: " | ")
+    }
+
     nonisolated private static func routeDescription() -> String {
         let route = AVAudioSession.sharedInstance().currentRoute
         let ins = route.inputs.map(\.portName).joined(separator: ",")
@@ -415,7 +517,12 @@ enum MonitorError: LocalizedError {
 /// SoundAnalysis 結果回呼，回傳信心最高的前 3 個分類
 final class ResultsObserver: NSObject, SNResultsObserving {
     let onResult: ([(String, Double)]) -> Void
-    init(onResult: @escaping ([(String, Double)]) -> Void) { self.onResult = onResult }
+    let onFailure: (String) -> Void
+    init(onResult: @escaping ([(String, Double)]) -> Void,
+         onFailure: @escaping (String) -> Void) {
+        self.onResult = onResult
+        self.onFailure = onFailure
+    }
 
     func request(_ request: SNRequest, didProduce result: SNResult) {
         guard let r = result as? SNClassificationResult else { return }
@@ -424,7 +531,7 @@ final class ResultsObserver: NSObject, SNResultsObserving {
         onResult(top)
     }
     func request(_ request: SNRequest, didFailWithError error: Error) {
-        AppLog.post("SoundAnalysis 錯誤：\(error.localizedDescription)")
+        onFailure(SleepMonitor.describe(error))
     }
 }
 
