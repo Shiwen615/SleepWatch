@@ -1,6 +1,7 @@
 import AVFoundation
 import SoundAnalysis
 import Foundation
+import UIKit
 
 /// 整晚錄音 + SoundAnalysis 即時分類。
 /// 只在偵測到事件時存 10 秒音檔，不保留整晚錄音。
@@ -16,90 +17,248 @@ final class SleepMonitor: NSObject, ObservableObject {
     /// 事件結束後多久沒再偵測到就關閉事件（秒）
     let eventGap: TimeInterval = 4
     let clipLength: TimeInterval = 10
+    /// 看門狗：每隔多久檢查一次音訊是否還在流動（秒）
+    let watchdogInterval: TimeInterval = 60
+    /// 每幾次看門狗寫一行心跳 log（10 次 = 10 分鐘）
+    let heartbeatEvery = 10
 
-    private let engine = AVAudioEngine()
-    private var analyzer: SNAudioStreamAnalyzer?
-    private let analysisQueue = DispatchQueue(label: "sleepwatch.analysis")
+    private var engine = AVAudioEngine()
+    private let tap = TapProcessor()
     private var observer: ResultsObserver?
+    private var notificationTokens: [NSObjectProtocol] = []
+    private var watchdog: Timer?
+    private var watchdogTicks = 0
+    private var lastBufferCount = 0
+    private var restartAttempts = 0
+    private var lastRestart = Date.distantPast
+    private var resultCount = 0
 
     // 事件狀態
     private var openEvents: [String: SoundEvent] = [:]
-    // 音檔錄製狀態（只在 analysisQueue / audio tap 存取）
-    private nonisolated(unsafe) var clipFile: AVAudioFile?
-    private nonisolated(unsafe) var clipEndsAt: Date?
 
     func start() {
         guard !isRunning else { return }
-        AVAudioSession.sharedInstance().requestRecordPermission { [weak self] granted in
-            Task { @MainActor in
+        AVAudioSession.sharedInstance().requestRecordPermission { granted in
+            Task { @MainActor [weak self] in
                 guard let self else { return }
-                if granted { self.startEngine() } else { self.append("沒有麥克風權限") }
+                if granted { self.begin() } else { self.append("沒有麥克風權限") }
             }
         }
     }
 
-    private func startEngine() {
+    private func begin() {
+        lastRestart = Date()
         do {
-            let session = AVAudioSession.sharedInstance()
-            // .playAndRecord + mixWithOthers 讓 App 在背景/鎖屏時持續運作
-            try session.setCategory(.playAndRecord, mode: .measurement,
-                                    options: [.mixWithOthers, .defaultToSpeaker])
-            try session.setActive(true)
-
-            let input = engine.inputNode
-            let format = input.outputFormat(forBus: 0)
-            let analyzer = SNAudioStreamAnalyzer(format: format)
-            let request = try SNClassifySoundRequest(classifierIdentifier: .version1)
-            request.windowDuration = CMTime(seconds: 1.5, preferredTimescale: 48_000)
-            request.overlapFactor = 0.5
-
-            let obs = ResultsObserver { [weak self] label, conf in
-                Task { @MainActor in self?.handle(label: label, confidence: conf) }
-            }
-            try analyzer.add(request, withObserver: obs)
-            self.analyzer = analyzer
-            self.observer = obs
-
-            input.installTap(onBus: 0, bufferSize: 8192, format: format) { [weak self] buffer, time in
-                guard let self else { return }
-                self.analysisQueue.async {
-                    analyzer.analyze(buffer, atAudioFramePosition: time.sampleTime)
-                    self.writeClipIfNeeded(buffer)
-                }
-            }
-            try engine.start()
-
-            current = SleepSession(start: Date())
-            isRunning = true
-            UIApplicationIdle.disable()
-            append("開始監測，格式 \(Int(format.sampleRate)) Hz")
+            try configureSession()
+            try startPipeline()
         } catch {
             append("啟動失敗：\(error.localizedDescription)")
+            teardownPipeline()
+            return
         }
+        current = SleepSession(start: Date())
+        isRunning = true
+        restartAttempts = 0
+        watchdogTicks = 0
+        lastBufferCount = 0
+        resultCount = 0
+        observeSystemEvents()
+        startWatchdog()
+        UIApplicationIdle.disable()
+        append("開始監測")
     }
 
     func stop(saveTo store: SessionStore) {
         guard isRunning else { return }
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
-        analyzer?.completeAnalysis()
-        analyzer = nil
-        try? AVAudioSession.sharedInstance().setActive(false)
+        stopWatchdog()
+        removeSystemObservers()
+        teardownPipeline()
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         // 關閉所有未結束的事件
         for (_, e) in openEvents { current?.events.append(e) }
         openEvents.removeAll()
-        analysisQueue.sync { clipFile = nil; clipEndsAt = nil }
         current?.end = Date()
         if let s = current { store.save(s) }
+        append("停止監測，共 \(current?.events.count ?? 0) 個事件")
         current = nil
         isRunning = false
         UIApplicationIdle.enable()
-        append("停止監測")
+    }
+
+    // MARK: - 音訊 pipeline
+
+    private func configureSession() throws {
+        let session = AVAudioSession.sharedInstance()
+        // .playAndRecord + mixWithOthers 讓 App 在背景/鎖屏時持續運作
+        try session.setCategory(.playAndRecord, mode: .measurement,
+                                options: [.mixWithOthers, .defaultToSpeaker])
+        try session.setActive(true)
+    }
+
+    /// 建立 analyzer、安裝 tap、啟動 engine。重新啟動時也走這裡。
+    private func startPipeline() throws {
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            throw MonitorError.noInput
+        }
+        let analyzer = SNAudioStreamAnalyzer(format: format)
+        let request = try SNClassifySoundRequest(classifierIdentifier: .version1)
+        request.windowDuration = CMTime(seconds: 1.5, preferredTimescale: 48_000)
+        request.overlapFactor = 0.5
+
+        let obs = observer ?? ResultsObserver { label, conf in
+            Task { @MainActor [weak self] in self?.handle(label: label, confidence: conf) }
+        }
+        try analyzer.add(request, withObserver: obs)
+        observer = obs
+        tap.setAnalyzer(analyzer)
+
+        input.installTap(onBus: 0, bufferSize: 8192, format: format,
+                         block: Self.makeTapBlock(tap))
+        engine.prepare()
+        try engine.start()
+        append("音訊 pipeline 啟動：\(Int(format.sampleRate)) Hz / \(format.channelCount) ch，路徑 \(Self.routeDescription())")
+    }
+
+    /// 在 nonisolated 環境建立 tap block，確保它不會被推斷成 MainActor
+    nonisolated private static func makeTapBlock(_ tap: TapProcessor) -> AVAudioNodeTapBlock {
+        { buffer, _ in tap.process(buffer) }
+    }
+
+    private func teardownPipeline() {
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+        tap.finishClip()
+        tap.setAnalyzer(nil)
+    }
+
+    /// 中斷、路徑改變、看門狗發現停擺時重新啟動 pipeline
+    private func restartPipeline(reason: String, recreateEngine: Bool = false) {
+        guard isRunning else { return }
+        append("重新啟動音訊（\(reason)）")
+        lastRestart = Date()
+        teardownPipeline()
+        if recreateEngine { engine = AVAudioEngine() }
+        do {
+            try configureSession()
+            try startPipeline()
+            restartAttempts = 0
+            lastBufferCount = tap.buffersProcessed
+            append("已恢復監測")
+        } catch {
+            restartAttempts += 1
+            append("恢復失敗（第 \(restartAttempts) 次）：\(error.localizedDescription)")
+            // 看門狗會在下一輪繼續嘗試
+        }
+    }
+
+    // MARK: - 系統事件
+
+    private func observeSystemEvents() {
+        let nc = NotificationCenter.default
+        let session = AVAudioSession.sharedInstance()
+
+        notificationTokens.append(nc.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: session, queue: .main
+        ) { note in
+            let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            let shouldResume = (note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt)
+                .map { AVAudioSession.InterruptionOptions(rawValue: $0).contains(.shouldResume) } ?? false
+            Task { @MainActor [weak self] in
+                self?.handleInterruption(typeRaw: raw, shouldResume: shouldResume)
+            }
+        })
+
+        notificationTokens.append(nc.addObserver(
+            forName: AVAudioSession.routeChangeNotification, object: session, queue: .main
+        ) { note in
+            let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ?? 0
+            Task { @MainActor [weak self] in
+                self?.append("音訊路徑改變（reason \(raw)）：\(Self.routeDescription())")
+            }
+        })
+
+        notificationTokens.append(nc.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main
+        ) { _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isRunning else { return }
+                // 自己重啟時也可能觸發這個通知，避免連鎖重啟
+                if Date().timeIntervalSince(self.lastRestart) < 3 {
+                    self.append("忽略 engine 設定改變（剛重啟過）")
+                    return
+                }
+                self.restartPipeline(reason: "engine 設定改變")
+            }
+        })
+
+        notificationTokens.append(nc.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: .main
+        ) { _ in
+            Task { @MainActor [weak self] in
+                self?.restartPipeline(reason: "媒體服務重置", recreateEngine: true)
+            }
+        })
+    }
+
+    private func removeSystemObservers() {
+        notificationTokens.forEach(NotificationCenter.default.removeObserver)
+        notificationTokens.removeAll()
+    }
+
+    private func handleInterruption(typeRaw: UInt?, shouldResume: Bool) {
+        guard isRunning, let raw = typeRaw,
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        switch type {
+        case .began:
+            append("音訊被中斷（例如來電或 Siri）")
+        case .ended:
+            append("中斷結束（shouldResume=\(shouldResume)）")
+            restartPipeline(reason: "中斷結束")
+        @unknown default:
+            break
+        }
+    }
+
+    // MARK: - 看門狗 / 心跳
+
+    private func startWatchdog() {
+        watchdog?.invalidate()
+        let t = Timer(timeInterval: watchdogInterval, repeats: true) { _ in
+            Task { @MainActor [weak self] in self?.watchdogTick() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        watchdog = t
+    }
+
+    private func stopWatchdog() {
+        watchdog?.invalidate()
+        watchdog = nil
+    }
+
+    private func watchdogTick() {
+        guard isRunning else { return }
+        watchdogTicks += 1
+        let count = tap.buffersProcessed
+        let stalled = count == lastBufferCount
+        lastBufferCount = count
+
+        if stalled || !engine.isRunning {
+            append("看門狗：音訊停擺（buffers=\(count), engine=\(engine.isRunning)）")
+            restartPipeline(reason: "看門狗", recreateEngine: restartAttempts >= 2)
+            return
+        }
+        if watchdogTicks % heartbeatEvery == 0 {
+            let events = (current?.events.count ?? 0) + openEvents.count
+            append("心跳：buffers=\(count) 分類=\(resultCount) 事件=\(events) 最近=\(lastLabel) \(String(format: "%.2f", lastConfidence))")
+        }
     }
 
     // MARK: - 事件處理
 
     private func handle(label: String, confidence: Double) {
+        resultCount += 1
         lastLabel = label
         lastConfidence = confidence
         let now = Date()
@@ -128,25 +287,29 @@ final class SleepMonitor: NSObject, ObservableObject {
         let name = "\(label)_\(Int(date.timeIntervalSince1970)).caf"
         let url = SessionStore.clipsDir.appendingPathComponent(name)
         let format = engine.inputNode.outputFormat(forBus: 0)
-        let ends = date.addingTimeInterval(clipLength)
-        var ok = false
-        analysisQueue.sync {
-            guard clipFile == nil else { return }   // 一次只錄一段
-            if let f = try? AVAudioFile(forWriting: url, settings: format.settings) {
-                clipFile = f; clipEndsAt = ends; ok = true
-            }
-        }
+        let ok = tap.beginClip(url: url, settings: format.settings, format: format,
+                               until: date.addingTimeInterval(clipLength))
         return ok ? name : nil
-    }
-
-    private nonisolated func writeClipIfNeeded(_ buffer: AVAudioPCMBuffer) {
-        guard let f = clipFile, let ends = clipEndsAt else { return }
-        try? f.write(from: buffer)
-        if Date() >= ends { clipFile = nil; clipEndsAt = nil }
     }
 
     private func append(_ s: String) {
         AppLog.shared.append(s)
+    }
+
+    nonisolated private static func routeDescription() -> String {
+        let route = AVAudioSession.sharedInstance().currentRoute
+        let ins = route.inputs.map(\.portName).joined(separator: ",")
+        let outs = route.outputs.map(\.portName).joined(separator: ",")
+        return "in[\(ins)] out[\(outs)]"
+    }
+}
+
+enum MonitorError: LocalizedError {
+    case noInput
+    var errorDescription: String? {
+        switch self {
+        case .noInput: return "找不到可用的麥克風輸入"
+        }
     }
 }
 
@@ -165,7 +328,6 @@ final class ResultsObserver: NSObject, SNResultsObserving {
     }
 }
 
-import UIKit
 /// 監測中避免螢幕自動鎖定造成麥克風中斷（使用者仍可手動鎖屏，背景音訊模式會維持錄音）
 enum UIApplicationIdle {
     @MainActor static func disable() { UIApplication.shared.isIdleTimerDisabled = true }
