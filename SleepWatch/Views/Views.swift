@@ -84,6 +84,7 @@ struct HistoryView: View {
 
 struct SessionDetailView: View {
     let session: SleepSession
+    @EnvironmentObject var monitor: SleepMonitor
     @State private var player: AVAudioPlayer?
 
     var body: some View {
@@ -122,9 +123,18 @@ struct SessionDetailView: View {
 
     func play(_ e: SoundEvent) {
         guard let f = e.clipFile else { return }
-        try? AVAudioSession.sharedInstance().setCategory(.playback)
-        player = try? AVAudioPlayer(contentsOf: SessionStore.clipsDir.appendingPathComponent(f))
-        player?.play()
+        // 監測中不能切 category，否則會中斷錄音；.playAndRecord 本身就能播放
+        if !monitor.isRunning {
+            try? AVAudioSession.sharedInstance().setCategory(.playback)
+            try? AVAudioSession.sharedInstance().setActive(true)
+        }
+        let url = SessionStore.clipsDir.appendingPathComponent(f)
+        do {
+            player = try AVAudioPlayer(contentsOf: url)
+            player?.play()
+        } catch {
+            AppLog.shared.append("播放失敗 \(f)：\(error.localizedDescription)")
+        }
     }
 }
 

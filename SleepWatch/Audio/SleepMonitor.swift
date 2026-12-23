@@ -36,6 +36,21 @@ final class SleepMonitor: NSObject, ObservableObject {
     // 事件狀態
     private var openEvents: [String: SoundEvent] = [:]
 
+    // 片段上限
+    let maxClipsPerNight = 80
+    let maxClipsPerLabelInWindow = 5
+    let clipWindow: TimeInterval = 30 * 60
+    private var clipsTonight = 0
+    private var recentClips: [String: [Date]] = [:]
+
+    override init() {
+        super.init()
+        tap.onClipFinished = { url in
+            let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+            AppLog.post("片段完成 \(url.lastPathComponent) \(size / 1024) KB")
+        }
+    }
+
     private weak var store: SessionStore?
 
     func start(store: SessionStore) {
@@ -71,6 +86,8 @@ final class SleepMonitor: NSObject, ObservableObject {
         watchdogTicks = 0
         lastBufferCount = 0
         resultCount = 0
+        clipsTonight = 0
+        recentClips = [:]
         observeSystemEvents()
         startWatchdog()
         UIApplicationIdle.disable()
@@ -317,12 +334,33 @@ final class SleepMonitor: NSObject, ObservableObject {
     }
 
     private func startClip(label: String, at date: Date) -> String? {
-        let name = "\(label)_\(Int(date.timeIntervalSince1970)).caf"
+        guard clipsTonight < maxClipsPerNight else {
+            if clipsTonight == maxClipsPerNight {
+                append("今晚片段已達上限 \(maxClipsPerNight) 段，之後只記錄事件")
+                clipsTonight += 1   // 只提示一次
+            }
+            return nil
+        }
+        let recent = recentClips[label, default: []].filter { date.timeIntervalSince($0) < clipWindow }
+        guard recent.count < maxClipsPerLabelInWindow else {
+            recentClips[label] = recent
+            return nil
+        }
+
+        let name = "\(label)_\(Int(date.timeIntervalSince1970)).m4a"
         let url = SessionStore.clipsDir.appendingPathComponent(name)
         let format = engine.inputNode.outputFormat(forBus: 0)
-        let ok = tap.beginClip(url: url, settings: format.settings, format: format,
-                               until: date.addingTimeInterval(clipLength))
-        return ok ? name : nil
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: format.sampleRate,
+            AVNumberOfChannelsKey: format.channelCount,
+            AVEncoderBitRateKey: 64_000,
+        ]
+        guard tap.beginClip(url: url, settings: settings, format: format,
+                            until: date.addingTimeInterval(clipLength)) else { return nil }
+        clipsTonight += 1
+        recentClips[label] = recent + [date]
+        return name
     }
 
     private func append(_ s: String) {
