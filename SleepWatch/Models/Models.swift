@@ -30,15 +30,50 @@ struct SleepSession: Codable, Identifiable, Hashable {
 }
 
 /// 要偵測的類別（SoundAnalysis 內建 classifier version1 的 identifier）
+/// 新增偵測類別從這裡加，並給預設門檻。
 enum TrackedSound: String, CaseIterable {
-    case snoring, cough, breathing, speech
+    case snoring, cough, sneeze, speech, gasp
 
     var displayName: String {
         switch self {
         case .snoring: return "打鼾"
         case .cough: return "咳嗽"
-        case .breathing: return "呼吸聲"
+        case .sneeze: return "打噴嚏"
         case .speech: return "說話"
+        case .gasp: return "喘氣"
         }
+    }
+
+    var defaultThreshold: Double {
+        switch self {
+        case .snoring: return 0.5
+        case .cough, .sneeze, .gasp: return 0.6
+        case .speech: return 0.7
+        }
+    }
+
+    /// 任何 label（含舊版已移除的類別）的中文名稱
+    static func displayName(for label: String) -> String {
+        if let t = TrackedSound(rawValue: label) { return t.displayName }
+        switch label {
+        case "breathing": return "呼吸聲"
+        default: return label
+        }
+    }
+}
+
+/// 使用者設定（UserDefaults）。設定頁用 @AppStorage 綁同樣的 key。
+enum AppSettings {
+    static func thresholdKey(_ t: TrackedSound) -> String { "threshold.\(t.rawValue)" }
+
+    static func threshold(for t: TrackedSound) -> Double {
+        UserDefaults.standard.object(forKey: thresholdKey(t)) as? Double ?? t.defaultThreshold
+    }
+
+    static let clipRetentionKey = "clipRetentionDays"
+    static let defaultClipRetentionDays = 14
+
+    static var clipRetentionDays: Int {
+        UserDefaults.standard.object(forKey: clipRetentionKey) as? Int ?? defaultClipRetentionDays
     }
 }

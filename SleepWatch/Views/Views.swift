@@ -8,6 +8,7 @@ struct RootView: View {
             MonitorView().tabItem { Label("監測", systemImage: "moon.zzz") }
             HistoryView().tabItem { Label("紀錄", systemImage: "list.bullet") }
             LogView().tabItem { Label("Log", systemImage: "terminal") }
+            SettingsView().tabItem { Label("設定", systemImage: "gearshape") }
         }
     }
 }
@@ -91,7 +92,7 @@ struct SessionDetailView: View {
                 Chart(session.events) { e in
                     BarMark(xStart: .value("開始", e.start),
                             xEnd: .value("結束", max(e.end, e.start.addingTimeInterval(20))),
-                            y: .value("類別", TrackedSound(rawValue: e.label)?.displayName ?? e.label))
+                            y: .value("類別", TrackedSound.displayName(for: e.label)))
                     .foregroundStyle(by: .value("類別", e.label))
                 }
                 .chartXScale(domain: session.start...(session.end ?? Date()))
@@ -107,7 +108,7 @@ struct SessionDetailView: View {
                 ForEach(session.events) { e in
                     Button { play(e) } label: {
                         HStack {
-                            Text(TrackedSound(rawValue: e.label)?.displayName ?? e.label)
+                            Text(TrackedSound.displayName(for: e.label))
                             Spacer()
                             Text(e.start.formatted(date: .omitted, time: .standard)).monospacedDigit()
                             if e.clipFile != nil { Image(systemName: "play.circle") }
