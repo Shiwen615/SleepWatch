@@ -122,20 +122,43 @@ struct SessionDetailView: View {
 
 // MARK: - App 內 Log（Windows 上沒有 Xcode console，用這頁除錯）
 struct LogView: View {
-    @EnvironmentObject var monitor: SleepMonitor
+    @EnvironmentObject var log: AppLog
+    /// nil = 即時（記憶體內最近 300 行）；否則為 log 檔檔名
+    @State private var selectedFile: String?
+    @State private var files: [URL] = []
+
+    private var text: String {
+        if let name = selectedFile, let url = files.first(where: { $0.lastPathComponent == name }) {
+            return log.contents(of: url)
+        }
+        return log.lines.joined(separator: "\n")
+    }
+
     var body: some View {
         NavigationStack {
-            ScrollView {
-                Text(monitor.log.joined(separator: "\n"))
-                    .font(.caption.monospaced())
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
-                    .padding()
+            VStack(spacing: 0) {
+                Picker("來源", selection: $selectedFile) {
+                    Text("即時").tag(String?.none)
+                    ForEach(files, id: \.lastPathComponent) { url in
+                        Text(url.deletingPathExtension().lastPathComponent)
+                            .tag(Optional(url.lastPathComponent))
+                    }
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal)
+                ScrollView {
+                    Text(text)
+                        .font(.caption.monospaced())
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                        .padding()
+                }
             }
             .navigationTitle("Log")
             .toolbar {
-                ShareLink(item: monitor.log.joined(separator: "\n"))
+                ShareLink(item: text)
             }
+            .onAppear { files = log.files() }
         }
     }
 }
