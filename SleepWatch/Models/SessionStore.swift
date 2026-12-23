@@ -15,7 +15,24 @@ final class SessionStore: ObservableObject {
     }
     private var fileURL: URL { Self.documents.appendingPathComponent("sessions.json") }
 
-    init() { load() }
+    init() {
+        load()
+        recoverUnfinished()
+    }
+
+    /// 上次監測中 App 被關掉：以最後快照時間作結並標記為中斷
+    private func recoverUnfinished() {
+        var changed = false
+        for i in sessions.indices where sessions[i].end == nil {
+            let s = sessions[i]
+            let end = s.events.map(\.end).max().map { max($0, s.lastSaved ?? s.start) } ?? (s.lastSaved ?? s.start)
+            sessions[i].end = end
+            sessions[i].interrupted = true
+            changed = true
+            AppLog.shared.append("復原中斷的紀錄：\(s.start.formatted()) → \(end.formatted())，\(s.events.count) 個事件")
+        }
+        if changed { persist() }
+    }
 
     func save(_ session: SleepSession) {
         if let i = sessions.firstIndex(where: { $0.id == session.id }) {
@@ -39,14 +56,24 @@ final class SessionStore: ObservableObject {
     private func load() {
         guard let data = try? Data(contentsOf: fileURL) else { return }
         let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
-        sessions = (try? dec.decode([SleepSession].self, from: data)) ?? []
+        do {
+            sessions = try dec.decode([SleepSession].self, from: data)
+        } catch {
+            // 解析失敗時保留原檔備份，避免下次儲存時覆蓋掉
+            let backup = Self.documents.appendingPathComponent("sessions.broken-\(Int(Date().timeIntervalSince1970)).json")
+            try? FileManager.default.copyItem(at: fileURL, to: backup)
+            AppLog.shared.append("讀取紀錄失敗，已備份到 \(backup.lastPathComponent)：\(error)")
+        }
     }
 
     private func persist() {
         let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
         enc.outputFormatting = .prettyPrinted
-        if let data = try? enc.encode(sessions) {
-            try? data.write(to: fileURL, options: .atomic)
+        do {
+            let data = try enc.encode(sessions)
+            try data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        } catch {
+            AppLog.shared.append("儲存紀錄失敗：\(error.localizedDescription)")
         }
     }
 }
