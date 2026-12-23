@@ -1,0 +1,66 @@
+name: Build unsigned IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+        run: brew install xcodegen
+
+      - name: Stamp build info
+        run: |
+          cat > SleepWatch/App/BuildInfo.swift <<EOF
+          enum BuildInfo {
+              static let commit = "${GITHUB_SHA::7}"
+              static let run = "${GITHUB_RUN_NUMBER}"
+          }
+          EOF
+          cat SleepWatch/App/BuildInfo.swift
+
+      - name: Generate project
+        run: xcodegen generate
+
+      - name: Build (no code signing)
+        run: |
+          set +e
+          xcodebuild -project SleepWatch.xcodeproj \
+            -scheme SleepWatch \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee xcodebuild.log | grep -E "error:|warning:|\*\* BUILD" ; exit ${PIPESTATUS[0]}
+
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/SleepWatch.app Payload/
+          zip -qry SleepWatch.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SleepWatch-ipa
+          path: SleepWatch.ipa
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: xcodebuild.log

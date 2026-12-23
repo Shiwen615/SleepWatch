@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "allow": [
+      "Read", "Edit", "Write",
+      "Bash(git add:*)", "Bash(git commit:*)", "Bash(git push)",
+      "Bash(git status)", "Bash(git diff:*)", "Bash(git log:*)",
+      "Bash(gh run:*)", "Bash(gh workflow:*)"
+    ],
+    "deny": [
+      "Bash(git push --force:*)", "Bash(git push -f:*)",
+      "Bash(gh repo delete:*)", "Bash(rm -rf:*)"
+    ]
+  }
+}
