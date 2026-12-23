@@ -33,7 +33,7 @@ struct MonitorView: View {
             }
             Spacer()
             Button {
-                monitor.isRunning ? monitor.stop(saveTo: store) : monitor.start()
+                monitor.isRunning ? monitor.stop() : monitor.start(store: store)
             } label: {
                 Text(monitor.isRunning ? "起床，停止監測" : "開始睡覺")
                     .font(.title2.bold()).frame(maxWidth: .infinity).padding()
@@ -60,7 +60,14 @@ struct HistoryView: View {
                 ForEach(store.sessions) { s in
                     NavigationLink(value: s) {
                         VStack(alignment: .leading) {
-                            Text(s.start.formatted(date: .abbreviated, time: .shortened))
+                            HStack {
+                                Text(s.start.formatted(date: .abbreviated, time: .shortened))
+                                if s.end == nil {
+                                    Text("監測中").font(.caption).foregroundStyle(.green)
+                                } else if s.interrupted == true {
+                                    Text("中斷").font(.caption).foregroundStyle(.orange)
+                                }
+                            }
                             Text("\(Int(s.duration/3600)) 小時 \(Int(s.duration)%3600/60) 分 · 打鼾 \(Int(s.totalSeconds(of: "snoring")/60)) 分鐘")
                                 .font(.caption).foregroundStyle(.secondary)
                         }

@@ -36,8 +36,11 @@ final class SleepMonitor: NSObject, ObservableObject {
     // 事件狀態
     private var openEvents: [String: SoundEvent] = [:]
 
-    func start() {
+    private weak var store: SessionStore?
+
+    func start(store: SessionStore) {
         guard !isRunning else { return }
+        self.store = store
         AVAudioSession.sharedInstance().requestRecordPermission { granted in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -66,9 +69,19 @@ final class SleepMonitor: NSObject, ObservableObject {
         startWatchdog()
         UIApplicationIdle.disable()
         append("開始監測")
+        saveSnapshot()
     }
 
-    func stop(saveTo store: SessionStore) {
+    /// 把進行中的 session（含未關閉事件）存檔，App 被系統關掉時才不會整晚資料全失
+    private func saveSnapshot() {
+        guard var s = current, let store else { return }
+        s.events.append(contentsOf: openEvents.values)
+        s.events.sort { $0.start < $1.start }
+        s.lastSaved = Date()
+        store.save(s)
+    }
+
+    func stop() {
         guard isRunning else { return }
         stopWatchdog()
         removeSystemObservers()
@@ -78,7 +91,8 @@ final class SleepMonitor: NSObject, ObservableObject {
         for (_, e) in openEvents { current?.events.append(e) }
         openEvents.removeAll()
         current?.end = Date()
-        if let s = current { store.save(s) }
+        current?.events.sort { $0.start < $1.start }
+        if let s = current { store?.save(s) }
         append("停止監測，共 \(current?.events.count ?? 0) 個事件")
         current = nil
         isRunning = false
@@ -240,6 +254,7 @@ final class SleepMonitor: NSObject, ObservableObject {
     private func watchdogTick() {
         guard isRunning else { return }
         watchdogTicks += 1
+        saveSnapshot()
         let count = tap.buffersProcessed
         let stalled = count == lastBufferCount
         lastBufferCount = count

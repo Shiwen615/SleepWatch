@@ -16,6 +16,10 @@ struct SleepSession: Codable, Identifiable, Hashable {
     var start: Date
     var end: Date?
     var events: [SoundEvent] = []
+    /// 最後一次快照時間（監測中每 60 秒更新）
+    var lastSaved: Date?
+    /// App 在監測中被關掉，由啟動時復原而成的紀錄
+    var interrupted: Bool?
 
     var duration: TimeInterval { (end ?? Date()).timeIntervalSince(start) }
 
