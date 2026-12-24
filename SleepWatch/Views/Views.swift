@@ -79,6 +79,9 @@ struct HistoryView: View {
                 .onDelete { idx in idx.map { store.sessions[$0] }.forEach(store.delete) }
             }
             .navigationTitle("睡眠紀錄")
+            .toolbar {
+                ExportMenu(sessions: store.sessions.filter { $0.end != nil }, baseName: "SleepWatch-all")
+            }
             .navigationDestination(for: SleepSession.self) { SessionDetailView(session: $0) }
         }
     }
@@ -90,6 +93,14 @@ struct HistoryView: View {
         }
         return "在床 \(formatDuration(s.duration)) · \(snore)"
     }
+}
+
+/// 檔名用日期，例如 2026-12-24_0330
+func fileDate(_ d: Date) -> String {
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "en_US_POSIX")
+    f.dateFormat = "yyyy-MM-dd_HHmm"
+    return f.string(from: d)
 }
 
 /// 「7 小時 25 分」
@@ -197,6 +208,9 @@ struct SessionDetailView: View {
             }
         }
         .navigationTitle(session.start.formatted(date: .abbreviated, time: .omitted))
+        .toolbar {
+            ExportMenu(sessions: [session], baseName: "SleepWatch-\(fileDate(session.start))")
+        }
     }
 
     func play(_ e: SoundEvent) {
