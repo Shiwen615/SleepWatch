@@ -32,6 +32,10 @@ final class SleepMonitor: NSObject, ObservableObject {
     private var watchdogTicks = 0
     private var lastBufferCount = 0
     private var restartAttempts = 0
+    private var isRecovering = false
+    private var recoveryTask: UIBackgroundTaskIdentifier = .invalid
+    /// 心跳區間內各追蹤類別的最高信心（調門檻用）
+    private var windowMax: [String: Double] = [:]
     private var lastRestart = Date.distantPast
     private var resultCount = 0
     private var lastResultCountAtTick = 0
@@ -106,6 +110,8 @@ final class SleepMonitor: NSObject, ObservableObject {
         analyzerRebuilds = 0
         lastAnalyzerRebuild = .distantPast
         resultsAtRebuild = nil
+        windowMax = [:]
+        isRecovering = false
         clipsTonight = 0
         recentClips = [:]
         lastActivity = nil
@@ -193,8 +199,8 @@ final class SleepMonitor: NSObject, ObservableObject {
             append("分類器共 \(known.count) 類" + (missing.isEmpty ? "，追蹤類別都支援" : "，不支援：\(missing.joined(separator: ","))"))
         }
         let obs = observer ?? ResultsObserver(
-            onResult: { results in
-                Task { @MainActor [weak self] in self?.handle(results: results) }
+            onResult: { results, tracked in
+                Task { @MainActor [weak self] in self?.handle(results: results, tracked: tracked) }
             },
             onFailure: { detail in
                 Task { @MainActor [weak self] in self?.handleAnalysisFailure(detail) }
@@ -244,9 +250,40 @@ final class SleepMonitor: NSObject, ObservableObject {
         tap.setAnalyzer(nil)
     }
 
-    /// 中斷、路徑改變、看門狗發現停擺時重新啟動 pipeline
+    /// 中斷、路徑改變、看門狗發現停擺時重新啟動 pipeline。
+    /// 失敗時在 background task 保護下每 3 秒重試，避免 App 在背景沒有音訊時被系統暫停而無法再恢復。
     private func restartPipeline(reason: String, recreateEngine: Bool = false) {
         guard isRunning else { return }
+        guard !isRecovering else {
+            append("已在恢復中，略過（\(reason)）")
+            return
+        }
+        isRecovering = true
+        beginRecoveryTask()
+        Task { @MainActor [weak self] in
+            await self?.recoveryLoop(reason: reason, recreateEngine: recreateEngine)
+        }
+    }
+
+    private func recoveryLoop(reason: String, recreateEngine: Bool) async {
+        defer {
+            isRecovering = false
+            endRecoveryTask()
+        }
+        let maxAttempts = 8
+        for attempt in 1...maxAttempts {
+            guard isRunning else { return }
+            if restartOnce(reason: "\(reason)，第 \(attempt)/\(maxAttempts) 次",
+                           recreateEngine: recreateEngine || attempt >= 3) {
+                return
+            }
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+        }
+        append("連續 \(maxAttempts) 次恢復失敗，之後交給看門狗（App 若被暫停，要等使用者打開才能恢復）")
+    }
+
+    /// 同步嘗試一次；成功回傳 true
+    private func restartOnce(reason: String, recreateEngine: Bool) -> Bool {
         append("重新啟動音訊（\(reason)）")
         lastRestart = Date()
         teardownPipeline()
@@ -257,11 +294,28 @@ final class SleepMonitor: NSObject, ObservableObject {
             restartAttempts = 0
             lastBufferCount = tap.buffersProcessed
             append("已恢復監測")
+            return true
         } catch {
             restartAttempts += 1
-            append("恢復失敗（第 \(restartAttempts) 次）：\(Self.describe(error))")
-            // 看門狗會在下一輪繼續嘗試
+            append("恢復失敗（累計 \(restartAttempts) 次）：\(Self.describe(error))")
+            return false
         }
+    }
+
+    private func beginRecoveryTask() {
+        guard recoveryTask == .invalid else { return }
+        recoveryTask = UIApplication.shared.beginBackgroundTask(withName: "AudioRecovery") { [weak self] in
+            Task { @MainActor in
+                self?.append("恢復用的背景時間用完")
+                self?.endRecoveryTask()
+            }
+        }
+    }
+
+    private func endRecoveryTask() {
+        guard recoveryTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(recoveryTask)
+        recoveryTask = .invalid
     }
 
     // MARK: - 系統事件
@@ -342,7 +396,12 @@ final class SleepMonitor: NSObject, ObservableObject {
             append("音訊被中斷（例如來電或 Siri）")
         case .ended:
             append("中斷結束（shouldResume=\(shouldResume)）")
-            restartPipeline(reason: "中斷結束")
+            // 看門狗可能已經先恢復了，不要把正常運作的 pipeline 拆掉
+            if engine.isRunning && !isRecovering {
+                append("音訊仍在運作，不需重啟")
+            } else {
+                restartPipeline(reason: "中斷結束")
+            }
         @unknown default:
             break
         }
@@ -373,6 +432,7 @@ final class SleepMonitor: NSObject, ObservableObject {
         lastBufferCount = count
 
         if stalled || !engine.isRunning {
+            if isRecovering { return }
             append("看門狗：音訊停擺（buffers=\(count), engine=\(engine.isRunning)）")
             restartPipeline(reason: "看門狗", recreateEngine: restartAttempts >= 2)
             return
@@ -391,6 +451,10 @@ final class SleepMonitor: NSObject, ObservableObject {
             let moves = recent.map(\.moves).reduce(0, +)
             append("心跳（\(Self.appStateDescription())）：buffers=\(count) 分類=\(resultCount) 事件=\(events) 失敗=\(analysisFailures) 重建=\(analyzerRebuilds) 最近=\(lastLabel) \(String(format: "%.2f", lastConfidence))")
             append("體動：epochs=\(epochs.count) 近10分平均=\(String(format: "%.1f", avg))mg 動作=\(moves)")
+            append("近10分最高信心：" + TrackedSound.allCases.map {
+                "\($0.rawValue)=\(String(format: "%.2f", windowMax[$0.rawValue] ?? 0))"
+            }.joined(separator: " "))
+            windowMax = [:]
         }
     }
 
@@ -404,8 +468,8 @@ final class SleepMonitor: NSObject, ObservableObject {
 
     // MARK: - 事件處理
 
-    /// results：信心最高的前 3 個分類（由高到低）
-    private func handle(results: [(String, Double)]) {
+    /// results：信心最高的前 3 個分類（由高到低）；tracked：所有追蹤類別各自的信心
+    private func handle(results: [(String, Double)], tracked: [String: Double]) {
         guard let top = results.first else { return }
         resultCount += 1
         if let base = resultsAtRebuild, resultCount > base {
@@ -422,7 +486,9 @@ final class SleepMonitor: NSObject, ObservableObject {
             openEvents[key] = nil
         }
 
-        for (label, confidence) in results {
+        // 直接看每個追蹤類別自己的信心，不限於 top-3
+        for (label, confidence) in tracked {
+            windowMax[label] = max(windowMax[label] ?? 0, confidence)
             guard let limit = thresholds[label], confidence >= limit else { continue }
             record(label: label, confidence: confidence, at: now)
         }
@@ -514,11 +580,12 @@ enum MonitorError: LocalizedError {
     }
 }
 
-/// SoundAnalysis 結果回呼，回傳信心最高的前 3 個分類
+/// SoundAnalysis 結果回呼：信心最高的前 3 個分類，以及每個追蹤類別的信心
 final class ResultsObserver: NSObject, SNResultsObserving {
-    let onResult: ([(String, Double)]) -> Void
+    let onResult: ([(String, Double)], [String: Double]) -> Void
     let onFailure: (String) -> Void
-    init(onResult: @escaping ([(String, Double)]) -> Void,
+    private let trackedIDs = TrackedSound.allCases.map(\.rawValue)
+    init(onResult: @escaping ([(String, Double)], [String: Double]) -> Void,
          onFailure: @escaping (String) -> Void) {
         self.onResult = onResult
         self.onFailure = onFailure
@@ -528,7 +595,11 @@ final class ResultsObserver: NSObject, SNResultsObserving {
         guard let r = result as? SNClassificationResult else { return }
         let top = r.classifications.prefix(3).map { ($0.identifier, $0.confidence) }
         guard !top.isEmpty else { return }
-        onResult(top)
+        var tracked: [String: Double] = [:]
+        for id in trackedIDs {
+            if let c = r.classification(forIdentifier: id) { tracked[id] = c.confidence }
+        }
+        onResult(top, tracked)
     }
     func request(_ request: SNRequest, didFailWithError error: Error) {
         onFailure(SleepMonitor.describe(error))
