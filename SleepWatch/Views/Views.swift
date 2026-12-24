@@ -71,7 +71,7 @@ struct HistoryView: View {
                                     Text("中斷").font(.caption).foregroundStyle(.orange)
                                 }
                             }
-                            Text("\(Int(s.duration/3600)) 小時 \(Int(s.duration)%3600/60) 分 · 打鼾 \(Int(s.totalSeconds(of: "snoring")/60)) 分鐘")
+                            Text(rowSummary(s))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -82,6 +82,46 @@ struct HistoryView: View {
             .navigationDestination(for: SleepSession.self) { SessionDetailView(session: $0) }
         }
     }
+
+    private func rowSummary(_ s: SleepSession) -> String {
+        let snore = "打鼾 \(Int(s.totalSeconds(of: "snoring") / 60)) 分"
+        if s.end != nil, let sum = SleepStager.summarize(s) {
+            return "睡眠 \(formatDuration(sum.totalSleep)) · 效率 \(Int(sum.efficiency * 100))% · \(snore)"
+        }
+        return "在床 \(formatDuration(s.duration)) · \(snore)"
+    }
+}
+
+/// 「7 小時 25 分」
+func formatDuration(_ t: TimeInterval) -> String {
+    let m = Int(t / 60)
+    return m >= 60 ? "\(m / 60) 小時 \(m % 60) 分" : "\(m) 分"
+}
+
+/// 睡眠圖（hypnogram）
+struct HypnogramView: View {
+    let summary: SleepSummary
+    let domain: ClosedRange<Date>
+
+    var body: some View {
+        Chart(summary.segments, id: \.start) { seg in
+            BarMark(xStart: .value("開始", seg.start),
+                    xEnd: .value("結束", seg.end),
+                    y: .value("階段", seg.stage.displayName))
+            .foregroundStyle(color(seg.stage))
+        }
+        .chartYScale(domain: SleepStage.allCases.map(\.displayName))
+        .chartXScale(domain: domain)
+        .frame(height: 150)
+    }
+
+    private func color(_ s: SleepStage) -> Color {
+        switch s {
+        case .awake: return .orange
+        case .light: return .cyan
+        case .deep: return .indigo
+        }
+    }
 }
 
 struct SessionDetailView: View {
@@ -89,8 +129,31 @@ struct SessionDetailView: View {
     @EnvironmentObject var monitor: SleepMonitor
     @State private var player: AVAudioPlayer?
 
+    private var summary: SleepSummary? { SleepStager.summarize(session) }
+    private var domain: ClosedRange<Date> {
+        let end = max(session.end ?? Date(), session.start.addingTimeInterval(60))
+        return session.start...end
+    }
+
     var body: some View {
         List {
+            if let sum = summary {
+                Section {
+                    HypnogramView(summary: sum, domain: domain)
+                    LabeledContent("入睡", value: sum.sleepOnset?.formatted(date: .omitted, time: .shortened) ?? "—")
+                    LabeledContent("起床", value: sum.wakeTime?.formatted(date: .omitted, time: .shortened) ?? "—")
+                    LabeledContent("總睡眠", value: formatDuration(sum.totalSleep))
+                    LabeledContent("睡眠效率", value: "\(Int(sum.efficiency * 100))%")
+                    ForEach(SleepStage.allCases, id: \.self) { st in
+                        LabeledContent(st.displayName, value: formatDuration(sum.time[st] ?? 0))
+                    }
+                    LabeledContent("中途醒來", value: "\(sum.awakenings) 次")
+                } header: {
+                    Text("睡眠（估計）")
+                } footer: {
+                    Text("依手機在床墊上感測到的體動推估，不是醫療等級的睡眠分期。")
+                }
+            }
             Section("時間軸") {
                 Chart(session.events) { e in
                     BarMark(xStart: .value("開始", e.start),
@@ -98,7 +161,7 @@ struct SessionDetailView: View {
                             y: .value("類別", TrackedSound.displayName(for: e.label)))
                     .foregroundStyle(by: .value("類別", e.label))
                 }
-                .chartXScale(domain: session.start...(session.end ?? Date()))
+                .chartXScale(domain: domain)
                 .frame(height: 180)
             }
             if let motion = session.motion, !motion.isEmpty {
@@ -109,7 +172,7 @@ struct SessionDetailView: View {
                         .foregroundStyle(.teal.opacity(0.6))
                         .interpolationMethod(.stepEnd)
                     }
-                    .chartXScale(domain: session.start...(session.end ?? Date()))
+                    .chartXScale(domain: domain)
                     .frame(height: 140)
                     LabeledContent("紀錄筆數", value: "\(motion.count)（每 30 秒）")
                 }
