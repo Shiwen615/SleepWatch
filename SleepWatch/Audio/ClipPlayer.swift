@@ -2,7 +2,7 @@ import AVFoundation
 
 /// 播放事件片段。
 /// 片段是在 `.measurement` 模式（無自動增益）錄的，夜裡的聲音通常很小聲，
-/// 所以播放前先把峰值正規化到 -1 dBFS（最多放大 +40 dB），寫成暫存 .caf 再播。
+/// 所以播放前先把峰值正規化到 -1 dBFS（最多放大 +60 dB），寫成暫存 .caf 再播。
 @MainActor
 final class ClipPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published private(set) var playingFile: String?
@@ -98,7 +98,7 @@ final class ClipPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
         }
         guard peak > 0 else { throw ClipError.silent }
         let peakDB = 20 * log10(peak)
-        let gain = min(0.89 / peak, 100)        // -1 dBFS，最多 +40 dB
+        let gain = min(0.89 / peak, 1000)       // -1 dBFS，最多 +60 dB
         if gain < 1.2 {
             return (url, String(format: "%.1f 秒，峰值 %.0f dBFS，不需放大", duration, peakDB))
         }

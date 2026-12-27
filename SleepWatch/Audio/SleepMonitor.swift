@@ -455,6 +455,8 @@ final class SleepMonitor: NSObject, ObservableObject {
                 "\($0.rawValue)=\(String(format: "%.2f", windowMax[$0.rawValue] ?? 0))"
             }.joined(separator: " "))
             windowMax = [:]
+            let lv = tap.takeLevelStats()
+            append("音量：近10分 峰值 \(Int(lv.peak)) dBFS、平均 RMS \(Int(lv.rms)) dBFS")
         }
     }
 
@@ -503,7 +505,7 @@ final class SleepMonitor: NSObject, ObservableObject {
             let clip = startClip(label: label, at: now)
             openEvents[label] = SoundEvent(label: label, start: now, end: now,
                                            peakConfidence: confidence, clipFile: clip)
-            append("偵測到 \(label) (\(String(format: "%.2f", confidence)))")
+            append("偵測到 \(label) (\(String(format: "%.2f", confidence)))，音量峰值 \(Int(tap.recentPeakDB)) dBFS")
         }
     }
 

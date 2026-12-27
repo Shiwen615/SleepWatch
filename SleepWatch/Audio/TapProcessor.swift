@@ -17,6 +17,12 @@ final class TapProcessor: @unchecked Sendable {
     private var preroll: [AVAudioPCMBuffer] = []
     private var prerollFrames: AVAudioFrameCount = 0
     private let prerollSeconds: Double = 3
+    // 音量統計（心跳區間內），線性振幅
+    private var levelPeak: Float = 0
+    private var levelRMSSum: Double = 0
+    private var levelCount = 0
+    private var recentPeak: Float = 0      // 最近約 2 秒的峰值，事件偵測時寫進 log
+    private var recentPeakAt = Date.distantPast
 
     /// 片段寫完（檔案已關閉）時在 queue 上呼叫
     var onClipFinished: (@Sendable (URL) -> Void)?
@@ -36,6 +42,7 @@ final class TapProcessor: @unchecked Sendable {
     func process(_ buffer: AVAudioPCMBuffer) {
         queue.async { [self] in
             bufferCount += 1
+            measure(buffer)
             analyzer?.analyze(buffer, atAudioFramePosition: framePosition)
             framePosition += AVAudioFramePosition(buffer.frameLength)
             if clipFile != nil {
@@ -44,6 +51,39 @@ final class TapProcessor: @unchecked Sendable {
                 keepPreroll(buffer)
             }
         }
+    }
+
+    /// 回傳心跳區間內的 (峰值 dBFS, 平均 RMS dBFS) 並歸零
+    func takeLevelStats() -> (peak: Double, rms: Double) {
+        queue.sync {
+            let peak = Self.dB(Double(levelPeak))
+            let rms = levelCount > 0 ? Self.dB(levelRMSSum / Double(levelCount)) : -120
+            levelPeak = 0; levelRMSSum = 0; levelCount = 0
+            return (peak, rms)
+        }
+    }
+
+    /// 最近約 2 秒內的峰值 dBFS
+    var recentPeakDB: Double { queue.sync { Self.dB(Double(recentPeak)) } }
+
+    static func dB(_ x: Double) -> Double { x > 0 ? max(20 * log10(x), -120) : -120 }
+
+    private func measure(_ buffer: AVAudioPCMBuffer) {
+        guard let ch = buffer.floatChannelData, buffer.frameLength > 0 else { return }
+        let n = Int(buffer.frameLength)
+        var peak: Float = 0
+        var sum: Float = 0
+        for i in 0..<n {
+            let v = ch[0][i]
+            peak = max(peak, abs(v))
+            sum += v * v
+        }
+        levelPeak = max(levelPeak, peak)
+        levelRMSSum += Double((sum / Float(n)).squareRoot())
+        levelCount += 1
+        let now = Date()
+        if now.timeIntervalSince(recentPeakAt) > 2 { recentPeak = 0 }
+        if peak >= recentPeak { recentPeak = peak; recentPeakAt = now }
     }
 
     var buffersProcessed: Int { queue.sync { bufferCount } }
