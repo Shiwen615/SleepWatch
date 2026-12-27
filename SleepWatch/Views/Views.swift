@@ -138,7 +138,7 @@ struct HypnogramView: View {
 struct SessionDetailView: View {
     let session: SleepSession
     @EnvironmentObject var monitor: SleepMonitor
-    @State private var player: AVAudioPlayer?
+    @StateObject private var player = ClipPlayer()
 
     private var summary: SleepSummary? { SleepStager.summarize(session) }
     private var domain: ClosedRange<Date> {
@@ -201,7 +201,16 @@ struct SessionDetailView: View {
                             Text(TrackedSound.displayName(for: e.label))
                             Spacer()
                             Text(e.start.formatted(date: .omitted, time: .standard)).monospacedDigit()
-                            if e.clipFile != nil { Image(systemName: "play.circle") }
+                            if let f = e.clipFile {
+                                Image(systemName: player.playingFile == f ? "stop.circle.fill" : "play.circle")
+                            }
+                        }
+                    }
+                    .contextMenu {
+                        if let f = e.clipFile {
+                            ShareLink(item: SessionStore.clipsDir.appendingPathComponent(f)) {
+                                Label("分享片段", systemImage: "square.and.arrow.up")
+                            }
                         }
                     }
                 }
@@ -211,22 +220,21 @@ struct SessionDetailView: View {
         .toolbar {
             ExportMenu(sessions: [session], baseName: "SleepWatch-\(fileDate(session.start))")
         }
+        .onDisappear { player.stop() }
+        .alert("無法播放", isPresented: Binding(get: { player.errorMessage != nil },
+                                             set: { if !$0 { player.errorMessage = nil } })) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(player.errorMessage ?? "")
+        }
     }
 
     func play(_ e: SoundEvent) {
-        guard let f = e.clipFile else { return }
-        // 監測中不能切 category，否則會中斷錄音；.playAndRecord 本身就能播放
-        if !monitor.isRunning {
-            try? AVAudioSession.sharedInstance().setCategory(.playback)
-            try? AVAudioSession.sharedInstance().setActive(true)
+        guard let f = e.clipFile else {
+            AppLog.shared.append("這個事件沒有片段（超過每晚或同類上限，或已過期）")
+            return
         }
-        let url = SessionStore.clipsDir.appendingPathComponent(f)
-        do {
-            player = try AVAudioPlayer(contentsOf: url)
-            player?.play()
-        } catch {
-            AppLog.shared.append("播放失敗 \(f)：\(error.localizedDescription)")
-        }
+        player.toggle(f, monitoring: monitor.isRunning)
     }
 }
 

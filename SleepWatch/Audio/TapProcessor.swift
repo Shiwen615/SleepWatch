@@ -13,6 +13,10 @@ final class TapProcessor: @unchecked Sendable {
     private var clipFile: AVAudioFile?
     private var clipURL: URL?
     private var clipEndsAt: Date?
+    /// 最近幾秒的 buffer，片段開始時先寫進去，讓片段包含觸發事件的那段聲音
+    private var preroll: [AVAudioPCMBuffer] = []
+    private var prerollFrames: AVAudioFrameCount = 0
+    private let prerollSeconds: Double = 3
 
     /// 片段寫完（檔案已關閉）時在 queue 上呼叫
     var onClipFinished: (@Sendable (URL) -> Void)?
@@ -23,6 +27,8 @@ final class TapProcessor: @unchecked Sendable {
             analyzer?.completeAnalysis()
             analyzer = a
             framePosition = 0
+            preroll.removeAll()     // 重建 pipeline 時格式可能改變
+            prerollFrames = 0
         }
     }
 
@@ -32,7 +38,11 @@ final class TapProcessor: @unchecked Sendable {
             bufferCount += 1
             analyzer?.analyze(buffer, atAudioFramePosition: framePosition)
             framePosition += AVAudioFramePosition(buffer.frameLength)
-            writeClip(buffer)
+            if clipFile != nil {
+                writeClip(buffer)
+            } else {
+                keepPreroll(buffer)
+            }
         }
     }
 
@@ -50,6 +60,15 @@ final class TapProcessor: @unchecked Sendable {
                                            interleaved: format.isInterleaved)
                 clipURL = url
                 clipEndsAt = end
+                do {
+                    for b in preroll where b.format == format {
+                        try clipFile?.write(from: b)
+                    }
+                } catch {
+                    AppLog.post("片段 pre-roll 寫入失敗：\(error.localizedDescription)")
+                }
+                preroll.removeAll()
+                prerollFrames = 0
                 return true
             } catch {
                 AppLog.post("片段建立失敗：\(error.localizedDescription)")
@@ -61,6 +80,15 @@ final class TapProcessor: @unchecked Sendable {
     /// 立即結束目前片段
     func finishClip() {
         queue.sync { closeClip() }
+    }
+
+    private func keepPreroll(_ buffer: AVAudioPCMBuffer) {
+        preroll.append(buffer)
+        prerollFrames += buffer.frameLength
+        let limit = AVAudioFrameCount(buffer.format.sampleRate * prerollSeconds)
+        while prerollFrames > limit, preroll.count > 1 {
+            prerollFrames -= preroll.removeFirst().frameLength
+        }
     }
 
     private func writeClip(_ buffer: AVAudioPCMBuffer) {
