@@ -9,6 +9,7 @@ struct SleepWatchApp: App {
     init() {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
         AppLog.shared.append("App 啟動 v\(version) run #\(BuildInfo.run) (\(BuildInfo.commit))，iOS \(UIDevice.current.systemVersion)，\(UIDevice.current.model)")
+        if let msg = AppSettings.migrate() { AppLog.shared.append(msg) }
     }
 
     var body: some Scene {
