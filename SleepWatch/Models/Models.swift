@@ -74,9 +74,9 @@ enum TrackedSound: String, CaseIterable {
     /// 用 30 秒合併成一段「打鼾期」，否則每一聲都變成一個事件。
     var eventGap: TimeInterval { self == .snoring ? 30 : 4 }
 
-    /// 一段事件至少要偵測到幾次才保留。第三晚實測：打鼾單發
-    /// 多半是誤報，真的打鼾會連續出現。
-    var minHits: Int { self == .snoring ? 3 : 1 }
+    /// 一段事件至少要偵測到幾次才保留。曾設打鼾 3 次，但使用者聽過第三晚的單發片段
+    /// 確認也是真的打鼾，所以目前全部保留；機制留著以後調整用。
+    var minHits: Int { 1 }
 
     /// 任何 label（含舊版已移除的類別）的中文名稱
     static func displayName(for label: String) -> String {
