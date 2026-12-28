@@ -61,8 +61,8 @@ enum TrackedSound: String, CaseIterable {
 
     var defaultThreshold: Double {
         switch self {
-        // 第二晚實測：最高 0.55（觸發）、其餘 0.29–0.38 出現多次，降到 0.35 收集更多片段來判斷
-        case .snoring: return 0.35
+        // 0.35 實測誤報太多（使用者回報），回到 0.5
+        case .snoring: return 0.5
         case .cough, .sneeze, .gasp: return 0.6
         case .speech: return 0.7
         }
@@ -96,14 +96,14 @@ enum AppSettings {
     /// 一次性設定遷移。回傳要寫進 log 的訊息（沒做事就是 nil）
     static func migrate() -> String? {
         let d = UserDefaults.standard
-        let doneKey = "migration.snoring035"
+        let doneKey = "migration.snoring050"
         guard !d.bool(forKey: doneKey) else { return nil }
         d.set(true, forKey: doneKey)
-        // 舊預設 0.5 若被存下來（例如動過滑桿又拉回），改回跟著新預設走
+        // 0.35 那版的預設值若被存下來，改回跟著新預設走
         let key = thresholdKey(.snoring)
-        if let v = d.object(forKey: key) as? Double, abs(v - 0.5) < 0.001 {
+        if let v = d.object(forKey: key) as? Double, abs(v - 0.35) < 0.001 {
             d.removeObject(forKey: key)
-            return "設定遷移：打鼾門檻 0.50 → 新預設 \(TrackedSound.snoring.defaultThreshold)"
+            return "設定遷移：打鼾門檻 0.35 → 新預設 \(TrackedSound.snoring.defaultThreshold)"
         }
         return nil
     }

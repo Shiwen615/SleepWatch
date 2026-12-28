@@ -197,15 +197,33 @@ struct SessionDetailView: View {
             Section("事件（點一下播放）") {
                 ForEach(session.events) { e in
                     Button { play(e) } label: {
-                        HStack {
-                            Text(TrackedSound.displayName(for: e.label))
-                            Spacer()
-                            Text(e.start.formatted(date: .omitted, time: .standard)).monospacedDigit()
-                            if let f = e.clipFile {
-                                Image(systemName: player.playingFile == f ? "stop.circle.fill" : "play.circle")
+                        let isPlaying = e.clipFile != nil && player.playingFile == e.clipFile
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                if isPlaying {
+                                    Image(systemName: "speaker.wave.2.fill").foregroundStyle(.green)
+                                }
+                                Text(TrackedSound.displayName(for: e.label))
+                                Text(String(format: "%.2f", e.peakConfidence))
+                                    .font(.caption).foregroundStyle(.secondary)
+                                Spacer()
+                                Text(e.start.formatted(date: .omitted, time: .standard)).monospacedDigit()
+                                if e.clipFile != nil {
+                                    Image(systemName: isPlaying ? "stop.circle.fill" : "play.circle")
+                                        .foregroundStyle(isPlaying ? Color.green : Color.accentColor)
+                                }
+                            }
+                            if isPlaying {
+                                ProgressView(value: min(player.elapsed, player.duration),
+                                             total: max(player.duration, 0.1))
+                                    .tint(.green)
+                                Text("播放中 \(Int(player.elapsed)) / \(Int(player.duration.rounded())) 秒")
+                                    .font(.caption).monospacedDigit().foregroundStyle(.green)
                             }
                         }
                     }
+                    .listRowBackground(e.clipFile != nil && player.playingFile == e.clipFile
+                                       ? Color.green.opacity(0.12) : nil)
                     .contextMenu {
                         if let f = e.clipFile {
                             ShareLink(item: SessionStore.clipsDir.appendingPathComponent(f)) {

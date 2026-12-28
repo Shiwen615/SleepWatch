@@ -7,8 +7,12 @@ import AVFoundation
 final class ClipPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published private(set) var playingFile: String?
     @Published var errorMessage: String?
+    /// 播放進度（秒），UI 顯示進度條用
+    @Published private(set) var elapsed: TimeInterval = 0
+    @Published private(set) var duration: TimeInterval = 0
 
     private var player: AVAudioPlayer?
+    private var timer: Timer?
 
     enum ClipError: LocalizedError {
         case empty, silent
@@ -46,6 +50,9 @@ final class ClipPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
             }
             player = p
             playingFile = file
+            duration = p.duration
+            elapsed = 0
+            startTimer()
             let out = session.currentRoute.outputs.map(\.portName).joined(separator: ",")
             AppLog.shared.append("播放 \(file)：\(info)，輸出 \(out)")
         } catch {
@@ -55,21 +62,39 @@ final class ClipPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
     func stop() {
         player?.stop()
+        finished()
+    }
+
+    private func finished() {
+        timer?.invalidate()
+        timer = nil
         player = nil
         playingFile = nil
+        elapsed = 0
+    }
+
+    private func startTimer() {
+        timer?.invalidate()
+        let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.tick() }
+        }
+        RunLoop.main.add(t, forMode: .common)   // 捲動列表時也繼續更新
+        timer = t
+    }
+
+    private func tick() {
+        guard let p = player else { return }
+        elapsed = p.currentTime
     }
 
     private func fail(_ msg: String) {
         AppLog.shared.append(msg)
         errorMessage = msg
-        playingFile = nil
+        finished()
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        Task { @MainActor in
-            self.playingFile = nil
-            self.player = nil
-        }
+        Task { @MainActor in self.finished() }
     }
 
     nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
