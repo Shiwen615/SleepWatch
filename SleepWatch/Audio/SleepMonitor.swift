@@ -17,7 +17,6 @@ final class SleepMonitor: NSObject, ObservableObject {
     /// 各類別的信心門檻（開始監測時從設定讀取）
     private var thresholds: [String: Double] = [:]
     /// 事件結束後多久沒再偵測到就關閉事件（秒）
-    let eventGap: TimeInterval = 4
     let clipLength: TimeInterval = 10
     /// 看門狗：每隔多久檢查一次音訊是否還在流動（秒）
     let watchdogInterval: TimeInterval = 60
@@ -131,7 +130,7 @@ final class SleepMonitor: NSObject, ObservableObject {
     /// 把進行中的 session（含未關閉事件）存檔，App 被系統關掉時才不會整晚資料全失
     private func saveSnapshot() {
         guard var s = current, let store else { return }
-        s.events.append(contentsOf: openEvents.values)
+        s.events.append(contentsOf: openEvents.values.filter(Self.meetsMinHits))
         s.events.sort { $0.start < $1.start }
         s.lastSaved = Date()
         store.save(s)
@@ -145,7 +144,7 @@ final class SleepMonitor: NSObject, ObservableObject {
         teardownPipeline()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         // 關閉所有未結束的事件
-        for (_, e) in openEvents { current?.events.append(e) }
+        for (_, e) in openEvents { close(e) }
         openEvents.removeAll()
         current?.end = Date()
         current?.events.sort { $0.start < $1.start }
@@ -483,8 +482,8 @@ final class SleepMonitor: NSObject, ObservableObject {
         let now = Date()
 
         // 關閉逾時的事件
-        for (key, e) in openEvents where now.timeIntervalSince(e.end) > eventGap {
-            current?.events.append(e)
+        for (key, e) in openEvents where now.timeIntervalSince(e.end) > Self.gap(for: e.label) {
+            close(e)
             openEvents[key] = nil
         }
 
@@ -498,15 +497,42 @@ final class SleepMonitor: NSObject, ObservableObject {
 
     private func record(label: String, confidence: Double, at now: Date) {
         if var e = openEvents[label] {
+            // 連續幾個分類視窗通常是同一聲；距上一次超過 2.5 秒才算新的一聲
+            if now.timeIntervalSince(e.end) >= 2.5 { e.hits = (e.hits ?? 1) + 1 }
             e.end = now
             e.peakConfidence = max(e.peakConfidence, confidence)
             openEvents[label] = e
         } else {
             let clip = startClip(label: label, at: now)
             openEvents[label] = SoundEvent(label: label, start: now, end: now,
-                                           peakConfidence: confidence, clipFile: clip)
+                                           peakConfidence: confidence, clipFile: clip, hits: 1)
             append("偵測到 \(label) (\(String(format: "%.2f", confidence)))，音量峰值 \(Int(tap.recentPeakDB)) dBFS")
         }
+    }
+
+    nonisolated static func gap(for label: String) -> TimeInterval {
+        TrackedSound(rawValue: label)?.eventGap ?? 4
+    }
+
+    nonisolated static func meetsMinHits(_ e: SoundEvent) -> Bool {
+        (e.hits ?? 1) >= (TrackedSound(rawValue: e.label)?.minHits ?? 1)
+    }
+
+    /// 結束一段事件：次數不足就捨棄（連同片段），否則存進 session
+    private func close(_ e: SoundEvent) {
+        let hits = e.hits ?? 1
+        let peak = String(format: "%.2f", e.peakConfidence)
+        let dur = Int(e.end.timeIntervalSince(e.start))
+        guard Self.meetsMinHits(e) else {
+            if let f = e.clipFile {
+                try? FileManager.default.removeItem(at: SessionStore.clipsDir.appendingPathComponent(f))
+                if clipsTonight <= maxClipsPerNight { clipsTonight = max(0, clipsTonight - 1) }
+            }
+            append("捨棄 \(e.label)：只偵測到 \(hits) 次（最高 \(peak)），不足 \(TrackedSound(rawValue: e.label)?.minHits ?? 1) 次")
+            return
+        }
+        current?.events.append(e)
+        append("\(e.label) 結束：持續 \(dur) 秒、\(hits) 次、最高 \(peak)")
     }
 
     private func startClip(label: String, at date: Date) -> String? {

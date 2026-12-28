@@ -204,7 +204,7 @@ struct SessionDetailView: View {
                                     Image(systemName: "speaker.wave.2.fill").foregroundStyle(.green)
                                 }
                                 Text(TrackedSound.displayName(for: e.label))
-                                Text(String(format: "%.2f", e.peakConfidence))
+                                Text(eventDetail(e))
                                     .font(.caption).foregroundStyle(.secondary)
                                 Spacer()
                                 Text(e.start.formatted(date: .omitted, time: .standard)).monospacedDigit()
@@ -245,6 +245,19 @@ struct SessionDetailView: View {
         } message: {
             Text(player.errorMessage ?? "")
         }
+    }
+
+    /// 例如「0.73 · 24 聲 · 6 分 10 秒」
+    func eventDetail(_ e: SoundEvent) -> String {
+        var parts = [String(format: "%.2f", e.peakConfidence)]
+        if let h = e.hits, h > 1 { parts.append("\(h) 聲") }
+        let d = e.end.timeIntervalSince(e.start)
+        if d >= 60 {
+            parts.append("\(Int(d) / 60) 分 \(Int(d) % 60) 秒")
+        } else if d >= 1 {
+            parts.append("\(Int(d)) 秒")
+        }
+        return parts.joined(separator: " · ")
     }
 
     func play(_ e: SoundEvent) {

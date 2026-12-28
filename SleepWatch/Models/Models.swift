@@ -8,6 +8,8 @@ struct SoundEvent: Codable, Identifiable, Hashable {
     var end: Date
     var peakConfidence: Double
     var clipFile: String?      // Documents/clips/ 底下的檔名
+    /// 這段事件內超過門檻的分類次數（舊資料沒有這欄）
+    var hits: Int?
 }
 
 /// 30 秒的體動彙整
@@ -67,6 +69,14 @@ enum TrackedSound: String, CaseIterable {
         case .speech: return 0.7
         }
     }
+
+    /// 同一段事件裡兩次偵測最多相隔幾秒。打鼾是一聲一聲的（間隔約 4–10 秒），
+    /// 用 30 秒合併成一段「打鼾期」，否則每一聲都變成一個事件。
+    var eventGap: TimeInterval { self == .snoring ? 30 : 4 }
+
+    /// 一段事件至少要偵測到幾次才保留。第三晚實測：打鼾單發
+    /// 多半是誤報，真的打鼾會連續出現。
+    var minHits: Int { self == .snoring ? 3 : 1 }
 
     /// 任何 label（含舊版已移除的類別）的中文名稱
     static func displayName(for label: String) -> String {
