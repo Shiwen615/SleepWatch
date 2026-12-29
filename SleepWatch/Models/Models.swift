@@ -10,6 +10,21 @@ struct SoundEvent: Codable, Identifiable, Hashable {
     var clipFile: String?      // Documents/clips/ 底下的檔名
     /// 這段事件內超過門檻的分類次數（舊資料沒有這欄）
     var hits: Int?
+    /// 只有增益對照的 analyzer 超過門檻（試錄用，不算進打鼾指標）
+    var boostOnly: Bool?
+    /// 使用者聽過片段後的判斷（沒標是 nil）
+    var verdict: Verdict?
+
+    enum Verdict: String, Codable, CaseIterable {
+        case real, notReal, unsure
+        var displayName: String {
+            switch self {
+            case .real: return "是打鼾"
+            case .notReal: return "不是"
+            case .unsure: return "不確定"
+            }
+        }
+    }
 }
 
 /// 30 秒的體動彙整
@@ -23,6 +38,22 @@ struct MotionEpoch: Codable, Hashable {
     /// 變化超過門檻的樣本數
     var moves: Int
     var samples: Int
+}
+
+/// 10 分鐘的打鼾統計。直方圖共 20 格、每格 0.05：第 i 格是打鼾信心 [i×0.05, (i+1)×0.05)。
+/// 存直方圖而不是只存超標數，門檻日後改變時才能重算舊的夜晚。
+struct SnoreBlock: Codable, Hashable {
+    var start: Date
+    var end: Date
+    /// 主要 analyzer 分析的視窗數
+    var windows: Int
+    var histogram: [Int]
+    /// 增益對照 analyzer（沒開就是 nil）
+    var boostWindows: Int?
+    var boostHistogram: [Int]?
+    /// 這段時間的音量（dBFS；-120 代表完全靜音）
+    var peakDB: Double?
+    var rmsDB: Double?
 }
 
 /// 一晚的監測紀錄
@@ -46,6 +77,8 @@ struct SleepSession: Codable, Identifiable, Hashable {
     var conditions: NightConditions?
     /// 使用者填的當晚紀錄（舊紀錄沒有）
     var notes: NightNotes?
+    /// 每 10 分鐘一筆的打鼾統計（舊紀錄沒有）
+    var snoreBlocks: [SnoreBlock]?
 
     var duration: TimeInterval { (end ?? Date()).timeIntervalSince(start) }
 

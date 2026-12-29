@@ -34,21 +34,30 @@ struct ExportFile: Transferable {
         return url
     }
 
-    /// 一個 CSV 放三種資料，以 type 欄區分：event / motion / stage
+    /// 一個 CSV 放多種資料，以 type 欄區分：night / event / motion / stage。
+    /// night：value = 每小時超標視窗、extra = 每小時聲數、hits = 分析視窗數、flags = 有效與否（原因）
+    /// event：hits = 聲數、flags = 僅增益 / 標記
     static func csv(_ sessions: [SleepSession]) -> String {
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime]
-        var rows = ["session_start,type,start,end,label,value,extra"]
+        var rows = ["session_start,type,start,end,label,value,extra,hits,flags"]
+        let threshold = AppSettings.threshold(for: .snoring)
+        for n in SnoreMetrics.nights(sessions, threshold: threshold) {
+            let end = n.sessions.compactMap(\.end).max() ?? n.start
+            let flags = n.isValid ? "valid" : "invalid: " + n.invalidReasons.joined(separator: "; ")
+            rows.append("\(iso.string(from: n.start)),night,\(iso.string(from: n.start)),\(iso.string(from: end)),snoring>=\(String(format: "%.2f", threshold)),\(n.perHour.map { String(format: "%.2f", $0) } ?? ""),\(n.hitsPerHour.map { String(format: "%.2f", $0) } ?? ""),\(n.windows),\"\(flags)\"")
+        }
         for s in sessions {
             let ss = iso.string(from: s.start)
             for e in s.events {
-                rows.append("\(ss),event,\(iso.string(from: e.start)),\(iso.string(from: e.end)),\(e.label),\(String(format: "%.3f", e.peakConfidence)),\(e.clipFile ?? "")")
+                let flags = [e.boostOnly == true ? "boostOnly" : nil, e.verdict?.rawValue].compactMap { $0 }.joined(separator: " ")
+                rows.append("\(ss),event,\(iso.string(from: e.start)),\(iso.string(from: e.end)),\(e.label),\(String(format: "%.3f", e.peakConfidence)),\(e.clipFile ?? ""),\(e.hits.map(String.init) ?? ""),\(flags)")
             }
             for m in s.motion ?? [] {
-                rows.append("\(ss),motion,\(iso.string(from: m.start)),\(iso.string(from: m.start.addingTimeInterval(m.duration))),,\(String(format: "%.2f", m.activity)),\(m.moves)")
+                rows.append("\(ss),motion,\(iso.string(from: m.start)),\(iso.string(from: m.start.addingTimeInterval(m.duration))),,\(String(format: "%.2f", m.activity)),\(m.moves),,")
             }
             for seg in SleepStager.summarize(s)?.segments ?? [] {
-                rows.append("\(ss),stage,\(iso.string(from: seg.start)),\(iso.string(from: seg.end)),\(seg.stage.displayName),\(Int(seg.duration)),")
+                rows.append("\(ss),stage,\(iso.string(from: seg.start)),\(iso.string(from: seg.end)),\(seg.stage.displayName),\(Int(seg.duration)),,,")
             }
         }
         return rows.joined(separator: "\n") + "\n"

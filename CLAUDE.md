@@ -40,6 +40,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - `Logging/AppLog.swift`：見上方 Log 說明。
 - `Alarm/SmartAlarm.swift`：`AlarmPlan`、`SmartAlarm.decide`（窗口內體動觸發、最晚時間保底，純函式）、`AlarmNotifier`（本地通知備援）。`Alarm/AlarmPlayer.swift`：程式合成鈴聲、漸強循環播放。
 - `Analysis/SleepStager.swift`：體動三態分期（純函式）。
+- `Analysis/SnoreMetrics.swift`：打鼾主要指標「每小時超標視窗數」、有效夜判定、同晚合併（中午 12 點為界），純函式。資料來自 `SleepSession.snoreBlocks`（每 10 分鐘的視窗數 + 打鼾信心直方圖 + 音量），門檻改了可重算。
+- 每晚的條件：`SleepSession.conditions`（自動：`Detector.version`、門檻、iOS、麥克風、build）與 `notes`（使用者：位置、有無他人、很累／晚睡、備註、起床評分）。改到偵測結果的程式要把 `Detector.version` 加 1。
 - 實驗功能（設定頁，`AppSettings.experiment*`）：不穩定或耗電的功能預設關，測試時再開。
 - `Views/Views.swift`：`RootView`（監測 / 紀錄 / Log / 設定）、`MonitorView`、`HistoryView`、`SessionDetailView`、`LogView`；圖表用 Swift Charts。`Views/TrendsView.swift`：最近 14 晚趨勢。`Views/SettingsView.swift`：門檻、片段保存天數、實驗功能、版本。
 

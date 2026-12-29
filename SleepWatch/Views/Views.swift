@@ -217,6 +217,8 @@ struct RatingSheet: View {
 struct HistoryView: View {
     @EnvironmentObject var store: SessionStore
     var body: some View {
+        let nights = Dictionary(uniqueKeysWithValues: SnoreMetrics.nights(
+            store.sessions, threshold: AppSettings.threshold(for: .snoring)).map { ($0.key, $0) })
         NavigationStack {
             List {
                 if store.sessions.filter({ $0.end != nil }).count >= 2 {
@@ -234,7 +236,7 @@ struct HistoryView: View {
                                     Text("中斷").font(.caption).foregroundStyle(.orange)
                                 }
                             }
-                            Text(rowSummary(s))
+                            Text(rowSummary(s, nights))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -250,8 +252,13 @@ struct HistoryView: View {
         }
     }
 
-    private func rowSummary(_ s: SleepSession) -> String {
-        let snore = "打鼾 \(Int(s.totalSeconds(of: "snoring") / 60)) 分"
+    private func rowSummary(_ s: SleepSession, _ nights: [Date: SnoreMetrics.Night]) -> String {
+        let snore: String
+        if let n = nights[SnoreMetrics.nightKey(for: s.start)], let ph = n.perHour {
+            snore = "打鼾 每小時 \(Int(ph.rounded())) 視窗" + (n.isValid ? "" : "（無效夜）")
+        } else {
+            snore = "打鼾 \(Int(s.totalSeconds(of: "snoring") / 60)) 分"
+        }
         if s.end != nil, let sum = SleepStager.summarize(s) {
             return "睡眠 \(formatDuration(sum.totalSleep)) · 效率 \(Int(sum.efficiency * 100))% · \(snore)"
         }
@@ -302,6 +309,7 @@ struct HypnogramView: View {
 struct SessionDetailView: View {
     let session: SleepSession
     @EnvironmentObject var monitor: SleepMonitor
+    @EnvironmentObject var store: SessionStore
     @StateObject private var player = ClipPlayer()
 
     private var summary: SleepSummary? { SleepStager.summarize(session) }
@@ -331,6 +339,10 @@ struct SessionDetailView: View {
                 } footer: {
                     Text("依手機在床墊上感測到的體動推估，不是醫療等級的睡眠分期。")
                 }
+            }
+            if let n = SnoreMetrics.night(containing: session, in: store.sessions,
+                                          threshold: AppSettings.threshold(for: .snoring)) {
+                SnoreNightSection(night: n)
             }
             if session.end != nil {
                 NightNotesSection(sessionID: session.id)
@@ -364,43 +376,17 @@ struct SessionDetailView: View {
                                    value: "\(session.events.filter { $0.label == t.rawValue }.count) 次 / \(Int(session.totalSeconds(of: t.rawValue))) 秒")
                 }
             }
-            Section("事件（點一下播放）") {
-                ForEach(session.events) { e in
-                    Button { play(e) } label: {
-                        let isPlaying = e.clipFile != nil && player.playingFile == e.clipFile
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                if isPlaying {
-                                    Image(systemName: "speaker.wave.2.fill").foregroundStyle(.green)
-                                }
-                                Text(TrackedSound.displayName(for: e.label))
-                                Text(eventDetail(e))
-                                    .font(.caption).foregroundStyle(.secondary)
-                                Spacer()
-                                Text(e.start.formatted(date: .omitted, time: .standard)).monospacedDigit()
-                                if e.clipFile != nil {
-                                    Image(systemName: isPlaying ? "stop.circle.fill" : "play.circle")
-                                        .foregroundStyle(isPlaying ? Color.green : Color.accentColor)
-                                }
-                            }
-                            if isPlaying {
-                                ProgressView(value: min(player.elapsed, player.duration),
-                                             total: max(player.duration, 0.1))
-                                    .tint(.green)
-                                Text("播放中 \(Int(player.elapsed)) / \(Int(player.duration.rounded())) 秒")
-                                    .font(.caption).monospacedDigit().foregroundStyle(.green)
-                            }
-                        }
-                    }
-                    .listRowBackground(e.clipFile != nil && player.playingFile == e.clipFile
-                                       ? Color.green.opacity(0.12) : nil)
-                    .contextMenu {
-                        if let f = e.clipFile {
-                            ShareLink(item: SessionStore.clipsDir.appendingPathComponent(f)) {
-                                Label("分享片段", systemImage: "square.and.arrow.up")
-                            }
-                        }
-                    }
+            Section {
+                ForEach(live.events) { e in
+                    eventRow(e)
+                }
+            } header: {
+                Text("事件（點一下播放）")
+            } footer: {
+                if let t = verdictTally {
+                    Text(t)
+                } else if session.end != nil {
+                    Text("聽完片段後可以標記「是打鼾／不是／不確定」，用來估計誤報率。")
                 }
             }
             if let c = session.conditions {
@@ -425,6 +411,92 @@ struct SessionDetailView: View {
         } message: {
             Text(player.errorMessage ?? "")
         }
+    }
+
+    /// store 裡最新的這一筆（標記片段後立即反映）
+    private var live: SleepSession { store.session(session.id) ?? session }
+
+    @ViewBuilder
+    private func eventRow(_ e: SoundEvent) -> some View {
+        let isPlaying = e.clipFile != nil && player.playingFile == e.clipFile
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                if isPlaying {
+                    Image(systemName: "speaker.wave.2.fill").foregroundStyle(.green)
+                }
+                Text(TrackedSound.displayName(for: e.label))
+                if e.boostOnly == true {
+                    Text("僅增益").font(.caption2).padding(.horizontal, 4)
+                        .background(Color.purple.opacity(0.3), in: Capsule())
+                }
+                Text(eventDetail(e))
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Text(e.start.formatted(date: .omitted, time: .standard)).monospacedDigit()
+                if e.clipFile != nil {
+                    Image(systemName: isPlaying ? "stop.circle.fill" : "play.circle")
+                        .foregroundStyle(isPlaying ? Color.green : Color.accentColor)
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { play(e) }
+            if isPlaying {
+                ProgressView(value: min(player.elapsed, player.duration),
+                             total: max(player.duration, 0.1))
+                    .tint(.green)
+                Text("播放中 \(Int(player.elapsed)) / \(Int(player.duration.rounded())) 秒")
+                    .font(.caption).monospacedDigit().foregroundStyle(.green)
+            }
+            if e.clipFile != nil, e.label == TrackedSound.snoring.rawValue, session.end != nil {
+                HStack(spacing: 8) {
+                    ForEach(SoundEvent.Verdict.allCases, id: \.self) { v in
+                        Button(v.displayName) { setVerdict(e, v) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .tint(e.verdict == v ? verdictColor(v) : .gray)
+                    }
+                }
+            }
+        }
+        .listRowBackground(isPlaying ? Color.green.opacity(0.12) : nil)
+        .contextMenu {
+            if let f = e.clipFile {
+                ShareLink(item: SessionStore.clipsDir.appendingPathComponent(f)) {
+                    Label("分享片段", systemImage: "square.and.arrow.up")
+                }
+            }
+        }
+    }
+
+    private func verdictColor(_ v: SoundEvent.Verdict) -> Color {
+        switch v {
+        case .real: return .green
+        case .notReal: return .red
+        case .unsure: return .yellow
+        }
+    }
+
+    private func setVerdict(_ e: SoundEvent, _ v: SoundEvent.Verdict) {
+        let newValue: SoundEvent.Verdict? = e.verdict == v ? nil : v   // 再點一次取消
+        store.update(session.id) { s in
+            if let i = s.events.firstIndex(where: { $0.id == e.id }) { s.events[i].verdict = newValue }
+        }
+        AppLog.shared.append("標記 \(e.start.formatted(date: .omitted, time: .standard)) \(e.boostOnly == true ? "僅增益" : "")打鼾片段：\(newValue?.displayName ?? "取消")")
+    }
+
+    /// 「已標記 12 段：是 9、不是 2、不確定 1（僅增益：是 1、不是 3）」
+    private var verdictTally: String? {
+        let marked = live.events.filter { $0.verdict != nil }
+        guard !marked.isEmpty else { return nil }
+        func tally(_ es: [SoundEvent]) -> String {
+            SoundEvent.Verdict.allCases.map { v in "\(v.displayName) \(es.filter { $0.verdict == v }.count)" }
+                .joined(separator: "、")
+        }
+        let normal = marked.filter { $0.boostOnly != true }
+        let boost = marked.filter { $0.boostOnly == true }
+        var text = "已標記 \(marked.count) 段：\(tally(normal))"
+        if !boost.isEmpty { text += "（僅增益：\(tally(boost))）" }
+        return text
     }
 
     func alarmText(_ target: Date) -> String {
@@ -452,6 +524,38 @@ struct SessionDetailView: View {
             return
         }
         player.toggle(f, monitoring: monitor.isRunning)
+    }
+}
+
+/// 詳細頁的「打鼾指標」（同一晚的紀錄合併計算）
+struct SnoreNightSection: View {
+    let night: SnoreMetrics.Night
+
+    private func fmt(_ x: Double?) -> String { x.map { String(format: "%.1f", $0) } ?? "—" }
+
+    var body: some View {
+        Section {
+            LabeledContent("每小時超標視窗", value: fmt(night.perHour))
+            LabeledContent("每小時聲數", value: fmt(night.hitsPerHour))
+            LabeledContent("分析覆蓋", value: "\(Int(night.coverage * 100))%（\(formatDuration(night.monitored))）")
+            if let b = night.boostPerHour {
+                LabeledContent("增益版每小時超標視窗", value: fmt(b))
+            }
+            if night.sessions.count > 1 {
+                LabeledContent("合併紀錄", value: "\(night.sessions.count) 筆")
+            }
+            if night.isValid {
+                Label("有效夜", systemImage: "checkmark.seal").foregroundStyle(.green)
+            } else {
+                ForEach(night.invalidReasons, id: \.self) { r in
+                    Label(r, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                }
+            }
+        } header: {
+            Text("打鼾指標")
+        } footer: {
+            Text("信心 ≥ \(String(format: "%.2f", night.threshold)) 的分類視窗換算成每小時幾個（每 0.75 秒一個視窗），不受睡眠長短影響。中斷後重開的紀錄以中午 12 點為界合併成一晚。無效夜不計入趨勢平均。")
+        }
     }
 }
 

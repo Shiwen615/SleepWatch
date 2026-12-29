@@ -61,6 +61,15 @@ final class SleepMonitor: NSObject, ObservableObject {
     // 事件狀態
     private var openEvents: [String: SoundEvent] = [:]
 
+    // 打鼾統計（每 10 分鐘一筆 SnoreBlock，見 SnoreMetrics）
+    private var blockStart = Date()
+    private var blockWindows = 0
+    private var blockHist = SnoreMetrics.emptyHistogram()
+    private var blockBoostWindows = 0
+    private var blockBoostHist = SnoreMetrics.emptyHistogram()
+    /// 鬧鐘響了之後不再統計（鈴聲會被麥克風收到）
+    private var statsStopped = false
+
     // 片段上限
     let maxClipsPerNight = 80
     let maxClipsPerLabelInWindow = 5
@@ -139,6 +148,9 @@ final class SleepMonitor: NSObject, ObservableObject {
         recentClips = [:]
         lastActivity = nil
         current?.motion = []
+        current?.snoreBlocks = []
+        statsStopped = false
+        resetBlock(start: Date())
         if motion.start() {
             append("體動紀錄啟動（\(Int(MotionRecorder.sampleRate)) Hz，每 \(Int(MotionRecorder.epochLength)) 秒一筆）")
         } else {
@@ -186,6 +198,8 @@ final class SleepMonitor: NSObject, ObservableObject {
     }
 
     private func fireAlarm(reason: String) {
+        _ = closeBlock(at: Date())
+        statsStopped = true
         current?.alarmFired = Date()
         current?.alarmReason = reason
         do {
@@ -234,6 +248,9 @@ final class SleepMonitor: NSObject, ObservableObject {
         guard var s = current, let store else { return }
         s.events.append(contentsOf: openEvents.values.filter(Self.meetsMinHits))
         s.events.sort { $0.start < $1.start }
+        if !statsStopped, Date().timeIntervalSince(blockStart) >= 1 {
+            s.snoreBlocks = (s.snoreBlocks ?? []) + [makeBlock(end: Date(), levels: nil)]
+        }
         s.lastSaved = Date()
         store.save(s)
     }
@@ -253,10 +270,16 @@ final class SleepMonitor: NSObject, ObservableObject {
         // 關閉所有未結束的事件
         for (_, e) in openEvents { close(e) }
         openEvents.removeAll()
+        _ = closeBlock(at: Date())
         current?.end = Date()
         current?.events.sort { $0.start < $1.start }
         if let s = current { store?.save(s) }
         append("停止監測，共 \(current?.events.count ?? 0) 個事件")
+        if let s = current, let store,
+           let night = SnoreMetrics.night(containing: s, in: store.sessions,
+                                          threshold: AppSettings.threshold(for: .snoring)) {
+            append(SnoreMetrics.logLine(night))
+        }
         let id = current?.id
         current = nil
         isRunning = false
@@ -351,9 +374,20 @@ final class SleepMonitor: NSObject, ObservableObject {
     }
 
     private func handleBoosted(tracked: [String: Double]) {
+        if !statsStopped, !boostDisabled {
+            blockBoostWindows += 1
+            blockBoostHist[SnoreMetrics.bin(for: tracked[TrackedSound.snoring.rawValue] ?? 0)] += 1
+        }
         for (label, c) in tracked {
             boostMax[label] = max(boostMax[label] ?? 0, c)
             if let limit = thresholds[label], c >= limit { boostAbove[label, default: 0] += 1 }
+        }
+        // 試錄（T5.7）：原始音訊沒有正在進行的打鼾事件、只有增益版超過門檻時，
+        // 另外記一段「僅增益」事件並存片段，讓使用者聽聽看增益多抓到的是不是真的打鼾
+        let snoring = TrackedSound.snoring.rawValue
+        if isRunning, !statsStopped, let limit = thresholds[snoring],
+           let c = tracked[snoring], c >= limit, openEvents[snoring] == nil {
+            record(label: snoring, confidence: c, at: Date(), boostOnly: true)
         }
     }
 
@@ -616,10 +650,36 @@ final class SleepMonitor: NSObject, ObservableObject {
                 }.joined(separator: " "))
             }
             boostMax = [:]; rawAbove = [:]; boostAbove = [:]
-            let lv = tap.takeLevelStats()
+            let lv = closeBlock(at: Date())
             append("音量：近10分 峰值 \(Int(lv.peak)) dBFS、平均 RMS \(Int(lv.rms)) dBFS")
             append("電量：\(Self.batteryDescription())")
         }
+    }
+
+    // MARK: - 打鼾統計
+
+    private func resetBlock(start: Date) {
+        blockStart = start
+        blockWindows = 0
+        blockHist = SnoreMetrics.emptyHistogram()
+        blockBoostWindows = 0
+        blockBoostHist = SnoreMetrics.emptyHistogram()
+    }
+
+    private func makeBlock(end: Date, levels: (peak: Double, rms: Double)?) -> SnoreBlock {
+        SnoreBlock(start: blockStart, end: end, windows: blockWindows, histogram: blockHist,
+                   boostWindows: boostDisabled ? nil : blockBoostWindows,
+                   boostHistogram: boostDisabled ? nil : blockBoostHist,
+                   peakDB: levels?.peak, rmsDB: levels?.rms)
+    }
+
+    /// 結束目前這一段統計並存進 session，回傳這段期間的音量（心跳 log 也用它）
+    private func closeBlock(at end: Date) -> (peak: Double, rms: Double) {
+        let levels = tap.takeLevelStats()
+        guard !statsStopped, end.timeIntervalSince(blockStart) >= 1 else { return levels }
+        current?.snoreBlocks?.append(makeBlock(end: end, levels: levels))
+        resetBlock(start: end)
+        return levels
     }
 
     // MARK: - 體動
@@ -644,6 +704,10 @@ final class SleepMonitor: NSObject, ObservableObject {
         lastLabel = top.0
         lastConfidence = top.1
         let now = Date()
+        if !statsStopped {
+            blockWindows += 1
+            blockHist[SnoreMetrics.bin(for: tracked[TrackedSound.snoring.rawValue] ?? 0)] += 1
+        }
 
         // 關閉逾時的事件
         for (key, e) in openEvents where now.timeIntervalSince(e.end) > Self.gap(for: e.label) {
@@ -660,18 +724,20 @@ final class SleepMonitor: NSObject, ObservableObject {
         }
     }
 
-    private func record(label: String, confidence: Double, at now: Date) {
-        if var e = openEvents[label] {
+    private func record(label: String, confidence: Double, at now: Date, boostOnly: Bool = false) {
+        let key = boostOnly ? "boost:\(label)" : label
+        if var e = openEvents[key] {
             // 連續幾個分類視窗通常是同一聲；距上一次超過 2.5 秒才算新的一聲
             if now.timeIntervalSince(e.end) >= 2.5 { e.hits = (e.hits ?? 1) + 1 }
             e.end = now
             e.peakConfidence = max(e.peakConfidence, confidence)
-            openEvents[label] = e
+            openEvents[key] = e
         } else {
-            let clip = startClip(label: label, at: now)
-            openEvents[label] = SoundEvent(label: label, start: now, end: now,
-                                           peakConfidence: confidence, clipFile: clip, hits: 1)
-            append("偵測到 \(label) (\(String(format: "%.2f", confidence)))，音量峰值 \(Int(tap.recentPeakDB)) dBFS")
+            let clip = startClip(label: label, key: key, at: now)
+            openEvents[key] = SoundEvent(label: label, start: now, end: now,
+                                         peakConfidence: confidence, clipFile: clip, hits: 1,
+                                         boostOnly: boostOnly ? true : nil)
+            append("偵測到 \(label)\(boostOnly ? "（僅增益）" : "") (\(String(format: "%.2f", confidence)))，音量峰值 \(Int(tap.recentPeakDB)) dBFS")
         }
     }
 
@@ -697,10 +763,11 @@ final class SleepMonitor: NSObject, ObservableObject {
             return
         }
         current?.events.append(e)
-        append("\(e.label) 結束：持續 \(dur) 秒、\(hits) 次、最高 \(peak)")
+        append("\(e.label)\(e.boostOnly == true ? "（僅增益）" : "") 結束：持續 \(dur) 秒、\(hits) 次、最高 \(peak)")
     }
 
-    private func startClip(label: String, at date: Date) -> String? {
+    /// key：同類上限分開計算（「僅增益」片段有自己的 30 分鐘上限）
+    private func startClip(label: String, key: String, at date: Date) -> String? {
         guard clipsTonight < maxClipsPerNight else {
             if clipsTonight == maxClipsPerNight {
                 append("今晚片段已達上限 \(maxClipsPerNight) 段，之後只記錄事件")
@@ -708,13 +775,14 @@ final class SleepMonitor: NSObject, ObservableObject {
             }
             return nil
         }
-        let recent = recentClips[label, default: []].filter { date.timeIntervalSince($0) < clipWindow }
+        let recent = recentClips[key, default: []].filter { date.timeIntervalSince($0) < clipWindow }
         guard recent.count < maxClipsPerLabelInWindow else {
-            recentClips[label] = recent
+            recentClips[key] = recent
             return nil
         }
 
-        let name = "\(label)_\(Int(date.timeIntervalSince1970)).m4a"
+        let prefix = key == label ? label : "\(label)-boost"
+        let name = "\(prefix)_\(Int(date.timeIntervalSince1970)).m4a"
         let url = SessionStore.clipsDir.appendingPathComponent(name)
         let format = engine.inputNode.outputFormat(forBus: 0)
         let settings: [String: Any] = [
@@ -726,7 +794,7 @@ final class SleepMonitor: NSObject, ObservableObject {
         guard tap.beginClip(url: url, settings: settings, format: format,
                             until: date.addingTimeInterval(clipLength)) else { return nil }
         clipsTonight += 1
-        recentClips[label] = recent + [date]
+        recentClips[key] = recent + [date]
         return name
     }
 
