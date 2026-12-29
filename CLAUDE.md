@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 個人自用的 iOS 睡眠監測 App，目標裝置是 iPhone 13，最低支援 iOS 16。UI 文字使用繁體中文。
 
 ## 開發環境的限制（重要）
-- 開發機是 **Windows**，沒有 Xcode，本機**不能**編譯 iOS，也沒有測試或 lint 指令。
+- 開發機是 **Windows**，沒有 Xcode，本機**不能**編譯 iOS，也沒有 lint。單元測試（`SleepWatchTests/`，純邏輯：分期、鬧鐘）在 CI 的獨立 `test` job 用模擬器跑，失敗不擋 IPA；新增純函式邏輯時順手補測試。
 - 編譯在 **GitHub Actions macOS runner**（`.github/workflows/build-ios.yml`，`macos-15-intel`；arm64 runner 常排不到）上跑，產出未簽名的 IPA。repo 是 public（`Shiwen615/SleepWatch`）。CI 會把 commit SHA 與 run 編號寫進 `App/BuildInfo.swift`，顯示在設定頁與啟動 log。只改 `.md` 不會觸發 CI。
 - gh 不在 Git Bash 的 PATH，用 `"/c/Program Files/GitHub CLI/gh.exe"`。
 - 安裝：在 Windows 上用 Sideloadly + Apple ID 簽名裝進 iPhone（免費帳號每 7 天要重簽一次）。完整環境設定見 `README.md`。
@@ -30,6 +30,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - `Models/Models.swift`：`SoundEvent`、`SleepSession`（新欄位一律 optional 以相容舊 JSON）、`MotionEpoch`、`TrackedSound`（類別、中文名、預設門檻）、`AppSettings`（UserDefaults key）。
 - `Models/SessionStore.swift`：`Documents/sessions.json`（iso8601）+ `Documents/clips/`。啟動時復原未結束的 session（標記 `interrupted`）、清理過期與孤兒片段；JSON 解析失敗會先備份原檔。
 - `Logging/AppLog.swift`：見上方 Log 說明。
+- `Alarm/SmartAlarm.swift`：`AlarmPlan`、`SmartAlarm.decide`（窗口內體動觸發、最晚時間保底，純函式）、`AlarmNotifier`（本地通知備援）。`Alarm/AlarmPlayer.swift`：程式合成鈴聲、漸強循環播放。
+- `Analysis/SleepStager.swift`：體動三態分期（純函式）。
+- 實驗功能（設定頁，`AppSettings.experiment*`）：不穩定或耗電的功能預設關，測試時再開。
 - `Views/Views.swift`：`RootView`（監測 / 紀錄 / Log / 設定）、`MonitorView`、`HistoryView`、`SessionDetailView`、`LogView`；圖表用 Swift Charts。`Views/SettingsView.swift`：門檻、片段保存天數、版本。
 
 ## 路線圖
