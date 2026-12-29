@@ -127,6 +127,10 @@ struct HistoryView: View {
     var body: some View {
         NavigationStack {
             List {
+                if store.sessions.filter({ $0.end != nil }).count >= 2 {
+                    Section("趨勢") { TrendsView(sessions: store.sessions) }
+                }
+                Section {
                 ForEach(store.sessions) { s in
                     NavigationLink(value: s) {
                         VStack(alignment: .leading) {
@@ -144,6 +148,7 @@ struct HistoryView: View {
                     }
                 }
                 .onDelete { idx in idx.map { store.sessions[$0] }.forEach(store.delete) }
+                }
             }
             .navigationTitle("睡眠紀錄")
             .toolbar {
