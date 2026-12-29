@@ -114,6 +114,13 @@ final class SleepMonitor: NSObject, ObservableObject {
             return
         }
         current = SleepSession(start: Date())
+        current?.conditions = Self.makeConditions(thresholds: thresholds,
+                                                  boost: AppSettings.experimentBoost)
+        current?.notes = AppSettings.takeTonightNotes()
+        if let c = current?.conditions, let n = current?.notes {
+            append("當晚條件：偵測規則 v\(c.detectorVersion)、iOS \(c.osVersion)、麥克風 \(c.micInput)、App \(c.appVersion) run #\(c.buildRun)")
+            append("當晚紀錄：位置=\(n.phonePosition) 有其他人=\(n.othersPresent ? "是" : "否") 很累/晚睡=\(n.tired ? "是" : "否")\(n.note.isEmpty ? "" : " 備註=\(n.note)")")
+        }
         isRunning = true
         restartAttempts = 0
         watchdogTicks = 0
@@ -231,8 +238,10 @@ final class SleepMonitor: NSObject, ObservableObject {
         store.save(s)
     }
 
-    func stop() {
-        guard isRunning else { return }
+    /// 停止監測，回傳剛結束那一晚的 id（給起床後的評分用）
+    @discardableResult
+    func stop() -> UUID? {
+        guard isRunning else { return nil }
         if alarmRinging { dismissAlarm() }
         AlarmNotifier.cancel()
         alarmPlan = nil
@@ -248,9 +257,11 @@ final class SleepMonitor: NSObject, ObservableObject {
         current?.events.sort { $0.start < $1.start }
         if let s = current { store?.save(s) }
         append("停止監測，共 \(current?.events.count ?? 0) 個事件")
+        let id = current?.id
         current = nil
         isRunning = false
         UIApplicationIdle.enable()
+        return id
     }
 
     // MARK: - 音訊 pipeline
@@ -756,6 +767,20 @@ final class SleepMonitor: NSObject, ObservableObject {
         let extra = ns.userInfo.filter { $0.key != NSUnderlyingErrorKey && $0.key != NSLocalizedDescriptionKey }
         if !extra.isEmpty { parts.append("userInfo=\(extra)") }
         return parts.joined(separator: " | ")
+    }
+
+    private static func makeConditions(thresholds: [String: Double], boost: Bool) -> NightConditions {
+        let inputs = AVAudioSession.sharedInstance().currentRoute.inputs
+        let mic = inputs.map { "\($0.portName)(\($0.portType.rawValue))" }.joined(separator: ",")
+        return NightConditions(
+            detectorVersion: Detector.version,
+            thresholds: thresholds,
+            boostCompare: boost,
+            osVersion: UIDevice.current.systemVersion,
+            micInput: mic.isEmpty ? "?" : mic,
+            appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?",
+            buildRun: BuildInfo.run,
+            buildCommit: BuildInfo.commit)
     }
 
     nonisolated private static func routeDescription() -> String {

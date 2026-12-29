@@ -42,6 +42,10 @@ struct SleepSession: Codable, Identifiable, Hashable {
     var alarmWindowStart: Date?
     var alarmFired: Date?
     var alarmReason: String?
+    /// 開始監測時自動記錄的偵測條件（舊紀錄沒有）
+    var conditions: NightConditions?
+    /// 使用者填的當晚紀錄（舊紀錄沒有）
+    var notes: NightNotes?
 
     var duration: TimeInterval { (end ?? Date()).timeIntervalSince(start) }
 
@@ -49,6 +53,37 @@ struct SleepSession: Codable, Identifiable, Hashable {
         events.filter { $0.label == label }
               .reduce(0) { $0 + $1.end.timeIntervalSince($1.start) }
     }
+}
+
+/// 會影響偵測結果的規則版本。改分類器、視窗、增益、合併規則、音訊 session、
+/// 建置用的 Xcode 版本時手動加 1；不同版本的夜晚不能直接比較。
+enum Detector {
+    static let version = 1
+}
+
+/// 當晚的偵測條件，開始監測時自動記錄。跨晚比較時，除了 App 版本與 CI run 之外都應相同。
+struct NightConditions: Codable, Hashable {
+    var detectorVersion: Int
+    var thresholds: [String: Double]
+    var boostCompare: Bool
+    var osVersion: String
+    var micInput: String
+    var appVersion: String
+    var buildRun: String
+    var buildCommit: String
+}
+
+/// 使用者填寫的當晚紀錄
+struct NightNotes: Codable, Hashable {
+    /// 手機位置：`NightNotes.standardPosition` 或使用者描述的其他位置
+    var phonePosition: String = NightNotes.standardPosition
+    var othersPresent: Bool = false
+    var tired: Bool = false
+    var note: String = ""
+    /// 起床後「昨晚睡得如何」0–10，沒填是 nil
+    var rating: Int?
+
+    static let standardPosition = "床墊上、枕頭旁（固定位置）"
 }
 
 /// 要偵測的類別（SoundAnalysis 內建 classifier version1 的 identifier）
@@ -68,8 +103,8 @@ enum TrackedSound: String, CaseIterable {
 
     var defaultThreshold: Double {
         switch self {
-        // 0.35 實測誤報太多（使用者回報），回到 0.5
-        case .snoring: return 0.5
+        // 0.35 事件太多、0.5 漏掉小聲的鼾聲；0.40 是試錄（T5.7）前的暫定值
+        case .snoring: return 0.40
         case .cough, .sneeze, .gasp: return 0.6
         case .speech: return 0.7
         }
@@ -121,6 +156,29 @@ enum AppSettings {
     }
     static var alarmWindow: Int {
         UserDefaults.standard.object(forKey: alarmWindowKey) as? Int ?? defaultAlarmWindow
+    }
+
+    // 今晚紀錄（監測頁填，開始監測時存進 session；位置會保留，其餘每晚重設）
+    static let tonightStandardPositionKey = "tonight.standardPosition"   // 預設 true
+    static let tonightPositionKey = "tonight.position"                   // 不在固定位置時的描述
+    static let tonightOthersKey = "tonight.othersPresent"
+    static let tonightTiredKey = "tonight.tired"
+    static let tonightNoteKey = "tonight.note"
+
+    /// 取出今晚紀錄，並重設只適用一晚的欄位
+    static func takeTonightNotes() -> NightNotes {
+        let d = UserDefaults.standard
+        let standard = d.object(forKey: tonightStandardPositionKey) as? Bool ?? true
+        let other = (d.string(forKey: tonightPositionKey) ?? "").trimmingCharacters(in: .whitespaces)
+        let pos = standard ? NightNotes.standardPosition : (other.isEmpty ? "其他位置" : other)
+        let notes = NightNotes(phonePosition: pos,
+                               othersPresent: d.bool(forKey: tonightOthersKey),
+                               tired: d.bool(forKey: tonightTiredKey),
+                               note: d.string(forKey: tonightNoteKey) ?? "")
+        d.removeObject(forKey: tonightOthersKey)
+        d.removeObject(forKey: tonightTiredKey)
+        d.removeObject(forKey: tonightNoteKey)
+        return notes
     }
 
     static var clipRetentionDays: Int {

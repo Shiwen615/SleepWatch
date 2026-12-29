@@ -18,12 +18,30 @@ struct MonitorView: View {
     @EnvironmentObject var monitor: SleepMonitor
     @EnvironmentObject var store: SessionStore
 
+    /// 剛停止的那一晚，用來跳出起床評分
+    @State private var ratingSession: RatingTarget?
+
     var body: some View {
         VStack(spacing: 24) {
-            Spacer()
-            Image(systemName: monitor.isRunning ? "waveform" : "moon.stars")
-                .font(.system(size: 72))
-                .foregroundStyle(monitor.isRunning ? .green : .indigo)
+            if monitor.current == nil {
+                ScrollView {
+                    VStack(spacing: 16) {
+                        Image(systemName: "moon.stars")
+                            .font(.system(size: 56))
+                            .foregroundStyle(.indigo)
+                            .padding(.top, 24)
+                        Text("把手機放在床墊上、枕頭旁，接上充電器").foregroundStyle(.secondary)
+                        TonightCard()
+                        AlarmSettingsCard()
+                    }
+                }
+                .scrollDismissesKeyboard(.interactively)
+            } else {
+                Spacer()
+                Image(systemName: "waveform")
+                    .font(.system(size: 72))
+                    .foregroundStyle(.green)
+            }
             if let s = monitor.current {
                 Text(timerString(s.duration)).font(.largeTitle.monospacedDigit())
                 Text("已記錄 \(s.events.count) 個事件").foregroundStyle(.secondary)
@@ -36,11 +54,8 @@ struct MonitorView: View {
                           systemImage: "alarm")
                         .font(.caption).foregroundStyle(.orange)
                 }
-            } else {
-                Text("把手機放在床墊上、枕頭旁，接上充電器").foregroundStyle(.secondary)
-                AlarmSettingsCard()
+                Spacer()
             }
-            Spacer()
             if monitor.alarmRinging {
                 Button {
                     monitor.dismissAlarm()
@@ -53,7 +68,11 @@ struct MonitorView: View {
                 .padding(.horizontal)
             }
             Button {
-                monitor.isRunning ? monitor.stop() : monitor.start(store: store)
+                if monitor.isRunning {
+                    if let id = monitor.stop() { ratingSession = RatingTarget(id: id) }
+                } else {
+                    monitor.start(store: store)
+                }
             } label: {
                 Text(monitor.isRunning ? "起床，停止監測" : "開始睡覺")
                     .font(.title2.bold()).frame(maxWidth: .infinity).padding()
@@ -64,6 +83,9 @@ struct MonitorView: View {
             .padding(.bottom, 32)
         }
         .preferredColorScheme(.dark)
+        .sheet(item: $ratingSession) { target in
+            RatingSheet(sessionID: target.id).environmentObject(store)
+        }
     }
 
     func timerString(_ t: TimeInterval) -> String {
@@ -118,6 +140,76 @@ struct AlarmSettingsCard: View {
                 AppLog.shared.append("通知權限：\(ok ? "已允許" : "未允許（只靠 App 內鈴聲）")")
             }
         }
+    }
+}
+
+/// 開始監測前填的今晚紀錄。位置會保留到下一晚，其餘開始監測後重設。
+struct TonightCard: View {
+    @AppStorage(AppSettings.tonightStandardPositionKey) private var standardPosition = true
+    @AppStorage(AppSettings.tonightPositionKey) private var position = ""
+    @AppStorage(AppSettings.tonightOthersKey) private var others = false
+    @AppStorage(AppSettings.tonightTiredKey) private var tired = false
+    @AppStorage(AppSettings.tonightNoteKey) private var note = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("今晚", systemImage: "square.and.pencil").font(.headline)
+            Toggle("手機在固定位置（床墊上、枕頭旁）", isOn: $standardPosition)
+            if !standardPosition {
+                TextField("手機放在哪裡", text: $position)
+                    .textFieldStyle(.roundedBorder)
+            }
+            Toggle("有其他人在場", isOn: $others)
+            Toggle("很累／晚睡", isOn: $tired)
+            TextField("備註（選填）", text: $note)
+                .textFieldStyle(.roundedBorder)
+            if others || !standardPosition {
+                Text("有其他人在場或手機不在固定位置的夜晚，不計入趨勢與基線。")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+        }
+        .padding()
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal)
+    }
+}
+
+struct RatingTarget: Identifiable { let id: UUID }
+
+/// 停止監測後問一題「昨晚睡得如何 0–10」
+struct RatingSheet: View {
+    let sessionID: UUID
+    @EnvironmentObject var store: SessionStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 20) {
+            Text("昨晚睡得如何？").font(.title2.bold())
+            Text("0 = 非常差，10 = 非常好").foregroundStyle(.secondary)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 6), spacing: 12) {
+                ForEach(0...10, id: \.self) { v in
+                    Button { save(v) } label: {
+                        Text("\(v)").font(.title3.monospacedDigit())
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            Button("略過（之後可在紀錄頁補填）") { dismiss() }
+                .font(.callout)
+        }
+        .padding()
+        .presentationDetents([.medium])
+    }
+
+    private func save(_ v: Int) {
+        store.update(sessionID) { s in
+            var n = s.notes ?? NightNotes()
+            n.rating = v
+            s.notes = n
+        }
+        AppLog.shared.append("起床評分：\(v)/10")
+        dismiss()
     }
 }
 
@@ -240,6 +332,9 @@ struct SessionDetailView: View {
                     Text("依手機在床墊上感測到的體動推估，不是醫療等級的睡眠分期。")
                 }
             }
+            if session.end != nil {
+                NightNotesSection(sessionID: session.id)
+            }
             Section("時間軸") {
                 Chart(session.events) { e in
                     BarMark(xStart: .value("開始", e.start),
@@ -308,6 +403,16 @@ struct SessionDetailView: View {
                     }
                 }
             }
+            if let c = session.conditions {
+                Section("偵測條件（自動記錄）") {
+                    LabeledContent("偵測規則", value: "v\(c.detectorVersion)")
+                    LabeledContent("打鼾門檻", value: String(format: "%.2f", c.thresholds["snoring"] ?? 0))
+                    LabeledContent("增益對照", value: c.boostCompare ? "開" : "關")
+                    LabeledContent("iOS", value: c.osVersion)
+                    LabeledContent("麥克風", value: c.micInput)
+                    LabeledContent("App", value: "\(c.appVersion) · run #\(c.buildRun) · \(c.buildCommit)")
+                }
+            }
         }
         .navigationTitle(session.start.formatted(date: .abbreviated, time: .omitted))
         .toolbar {
@@ -347,6 +452,63 @@ struct SessionDetailView: View {
             return
         }
         player.toggle(f, monitoring: monitor.isRunning)
+    }
+}
+
+/// 詳細頁的「當晚紀錄」：事後補填評分、有沒有人在場等。直接改 store 裡的那一筆。
+struct NightNotesSection: View {
+    let sessionID: UUID
+    @EnvironmentObject var store: SessionStore
+    @State private var noteDraft = ""
+    @State private var positionDraft = ""
+
+    private var notes: NightNotes { store.session(sessionID)?.notes ?? NightNotes() }
+
+    private func binding<T>(_ kp: WritableKeyPath<NightNotes, T>) -> Binding<T> {
+        Binding(get: { notes[keyPath: kp] },
+                set: { v in
+                    store.update(sessionID) { s in
+                        var n = s.notes ?? NightNotes()
+                        n[keyPath: kp] = v
+                        s.notes = n
+                    }
+                })
+    }
+
+    private func saveText() {
+        let note = noteDraft.trimmingCharacters(in: .whitespaces)
+        let pos = positionDraft.trimmingCharacters(in: .whitespaces)
+        guard note != notes.note || (!pos.isEmpty && pos != notes.phonePosition) else { return }
+        store.update(sessionID) { s in
+            var n = s.notes ?? NightNotes()
+            n.note = note
+            if !pos.isEmpty { n.phonePosition = pos }
+            s.notes = n
+        }
+    }
+
+    var body: some View {
+        Section {
+            Picker("睡得如何（0–10）", selection: binding(\.rating)) {
+                Text("未填").tag(Int?.none)
+                ForEach(0...10, id: \.self) { Text("\($0)").tag(Int?.some($0)) }
+            }
+            Toggle("有其他人在場", isOn: binding(\.othersPresent))
+            Toggle("很累／晚睡", isOn: binding(\.tired))
+            TextField("手機位置", text: $positionDraft)
+                .onSubmit(saveText)
+            TextField("備註", text: $noteDraft)
+                .onSubmit(saveText)
+        } header: {
+            Text("當晚紀錄")
+        } footer: {
+            Text("有其他人在場時，打鼾可能不是你的，這晚不計入趨勢與基線。")
+        }
+        .onAppear {
+            noteDraft = notes.note
+            positionDraft = notes.phonePosition
+        }
+        .onDisappear(perform: saveText)
     }
 }
 

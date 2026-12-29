@@ -76,6 +76,17 @@ final class SessionStore: ObservableObject {
         persist()
     }
 
+    /// 修改一筆已存的紀錄（例如起床後評分、標記片段真假）
+    func update(_ id: UUID, _ change: (inout SleepSession) -> Void) {
+        guard let i = sessions.firstIndex(where: { $0.id == id }) else { return }
+        change(&sessions[i])
+        persist()
+    }
+
+    func session(_ id: UUID) -> SleepSession? {
+        sessions.first { $0.id == id }
+    }
+
     func delete(_ session: SleepSession) {
         for e in session.events {
             if let f = e.clipFile {
