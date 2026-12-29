@@ -102,6 +102,9 @@ final class SleepMonitor: NSObject, ObservableObject {
         append("門檻：" + TrackedSound.allCases.map {
             "\($0.rawValue)=\(String(format: "%.2f", thresholds[$0.rawValue] ?? 0))"
         }.joined(separator: " "))
+        append("實驗功能：增益對照=\(AppSettings.experimentBoost ? "開" : "關")")
+        boostDisabled = !AppSettings.experimentBoost     // installAnalyzer 會看這個
+        UIDevice.current.isBatteryMonitoringEnabled = true
         do {
             try configureSession()
             try startPipeline()
@@ -123,7 +126,7 @@ final class SleepMonitor: NSObject, ObservableObject {
         resultsAtRebuild = nil
         windowMax = [:]
         boostMax = [:]; rawAbove = [:]; boostAbove = [:]
-        boostDisabled = false
+        boostDisabled = !AppSettings.experimentBoost
         isRecovering = false
         clipsTonight = 0
         recentClips = [:]
@@ -604,6 +607,7 @@ final class SleepMonitor: NSObject, ObservableObject {
             boostMax = [:]; rawAbove = [:]; boostAbove = [:]
             let lv = tap.takeLevelStats()
             append("音量：近10分 峰值 \(Int(lv.peak)) dBFS、平均 RMS \(Int(lv.rms)) dBFS")
+            append("電量：\(Self.batteryDescription())")
         }
     }
 
@@ -717,6 +721,19 @@ final class SleepMonitor: NSObject, ObservableObject {
 
     private func append(_ s: String) {
         AppLog.shared.append(s)
+    }
+
+    private static func batteryDescription() -> String {
+        let d = UIDevice.current
+        let level = d.batteryLevel < 0 ? "?" : "\(Int(d.batteryLevel * 100))%"
+        let state: String
+        switch d.batteryState {
+        case .charging: state = "充電中"
+        case .full: state = "已充飽"
+        case .unplugged: state = "未接電源"
+        default: state = "未知"
+        }
+        return "\(level)（\(state)）"
     }
 
     private static func appStateDescription() -> String {

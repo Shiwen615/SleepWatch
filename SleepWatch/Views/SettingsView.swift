@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject var monitor: SleepMonitor
     @AppStorage(AppSettings.clipRetentionKey) private var retentionDays = AppSettings.defaultClipRetentionDays
+    @AppStorage(AppSettings.experimentBoostKey) private var boostCompare = false
 
     var body: some View {
         NavigationStack {
@@ -28,6 +29,14 @@ struct SettingsView: View {
                     Text("音檔片段")
                 } footer: {
                     Text("超過天數的片段會在 App 啟動時刪除，事件紀錄會保留。")
+                }
+
+                Section {
+                    Toggle("增益 +20 dB 對照分析", isOn: $boostCompare)
+                } header: {
+                    Text("實驗功能")
+                } footer: {
+                    Text("測試用，平常睡覺可以關閉。開啟後會多跑一個分類器（較耗電），每 10 分鐘在 Log 比較原始與放大後的信心，不影響事件偵測。下次開始監測時生效。")
                 }
 
                 Section("版本") {

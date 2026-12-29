@@ -104,6 +104,10 @@ enum AppSettings {
     static let clipRetentionKey = "clipRetentionDays"
     static let defaultClipRetentionDays = 14
 
+    // 實驗功能（不穩定或耗電的功能預設關閉，測試時再開）
+    static let experimentBoostKey = "experiment.boostCompare"
+    static var experimentBoost: Bool { UserDefaults.standard.bool(forKey: experimentBoostKey) }
+
     // 智慧鬧鐘
     static let alarmEnabledKey = "alarm.enabled"
     static let alarmMinutesKey = "alarm.minutesOfDay"     // 0 點起算的分鐘數
