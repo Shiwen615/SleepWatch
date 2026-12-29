@@ -6,3 +6,6 @@ Payload/
 xcuserdata/
 out/
 SleepWatch/Info.plist
+
+# 本機筆記（逐晚睡眠資料），不公開
+*.local.md
