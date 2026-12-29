@@ -8,6 +8,8 @@ targets:
     type: application
     platform: iOS
     sources: [SleepWatch]
+    scheme:
+      testTargets: [SleepWatchTests]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.wen.sleepwatch
@@ -26,3 +28,14 @@ targets:
         UIBackgroundModes: [audio, processing]
         BGTaskSchedulerPermittedIdentifiers: [com.wen.sleepwatch.analysis]
         CFBundleDisplayName: SleepWatch
+  SleepWatchTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [SleepWatchTests]
+    dependencies:
+      - target: SleepWatch
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
+        PRODUCT_BUNDLE_IDENTIFIER: com.wen.sleepwatch.tests
