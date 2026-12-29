@@ -8,6 +8,9 @@ final class TapProcessor: @unchecked Sendable {
 
     // 以下只在 queue 上存取
     private var analyzer: SNAudioStreamAnalyzer?
+    /// 對照實驗：同一段音訊放大後送進第二個 analyzer，只用來比較信心，不產生事件
+    private var boostedAnalyzer: SNAudioStreamAnalyzer?
+    static let boostGain: Float = 10       // +20 dB
     private var framePosition: AVAudioFramePosition = 0
     private var bufferCount = 0
     private var clipFile: AVAudioFile?
@@ -28,10 +31,12 @@ final class TapProcessor: @unchecked Sendable {
     var onClipFinished: (@Sendable (URL) -> Void)?
 
     /// 換上新的 analyzer（重新啟動 pipeline 時使用），frame 位置從 0 重新計算
-    func setAnalyzer(_ a: SNAudioStreamAnalyzer?) {
+    func setAnalyzer(_ a: SNAudioStreamAnalyzer?, boosted b: SNAudioStreamAnalyzer? = nil) {
         queue.sync {
             analyzer?.completeAnalysis()
+            boostedAnalyzer?.completeAnalysis()
             analyzer = a
+            boostedAnalyzer = b
             framePosition = 0
             preroll.removeAll()     // 重建 pipeline 時格式可能改變
             prerollFrames = 0
@@ -43,7 +48,11 @@ final class TapProcessor: @unchecked Sendable {
         queue.async { [self] in
             bufferCount += 1
             measure(buffer)
-            analyzer?.analyze(buffer, atAudioFramePosition: framePosition)
+            let pos = framePosition
+            analyzer?.analyze(buffer, atAudioFramePosition: pos)
+            if let b = boostedAnalyzer, let louder = Self.gained(buffer, by: Self.boostGain) {
+                b.analyze(louder, atAudioFramePosition: pos)
+            }
             framePosition += AVAudioFramePosition(buffer.frameLength)
             if clipFile != nil {
                 writeClip(buffer)
@@ -84,6 +93,27 @@ final class TapProcessor: @unchecked Sendable {
         let now = Date()
         if now.timeIntervalSince(recentPeakAt) > 2 { recentPeak = 0 }
         if peak >= recentPeak { recentPeak = peak; recentPeakAt = now }
+    }
+
+    /// 停用對照 analyzer（它失敗時呼叫，不影響主要分析）
+    func dropBoosted() {
+        queue.sync {
+            boostedAnalyzer?.completeAnalysis()
+            boostedAnalyzer = nil
+        }
+    }
+
+    /// 放大後的複本（硬限幅在 ±1）
+    static func gained(_ b: AVAudioPCMBuffer, by gain: Float) -> AVAudioPCMBuffer? {
+        guard let src = b.floatChannelData, b.frameLength > 0,
+              let out = AVAudioPCMBuffer(pcmFormat: b.format, frameCapacity: b.frameLength),
+              let dst = out.floatChannelData else { return nil }
+        out.frameLength = b.frameLength
+        let n = Int(b.frameLength)
+        for c in 0..<Int(b.format.channelCount) {
+            for i in 0..<n { dst[c][i] = max(-1, min(1, src[c][i] * gain)) }
+        }
+        return out
     }
 
     var buffersProcessed: Int { queue.sync { bufferCount } }

@@ -35,6 +35,13 @@ final class SleepMonitor: NSObject, ObservableObject {
     private var recoveryTask: UIBackgroundTaskIdentifier = .invalid
     /// 心跳區間內各追蹤類別的最高信心（調門檻用）
     private var windowMax: [String: Double] = [:]
+    /// 對照實驗（+20 dB 增益的第二個 analyzer）：心跳區間內的最高信心與超過門檻的視窗數
+    private var boostRequest: SNClassifySoundRequest?
+    private var boostObserver: ResultsObserver?
+    private var boostDisabled = false
+    private var boostMax: [String: Double] = [:]
+    private var rawAbove: [String: Int] = [:]
+    private var boostAbove: [String: Int] = [:]
     private var lastRestart = Date.distantPast
     private var resultCount = 0
     private var lastResultCountAtTick = 0
@@ -110,6 +117,8 @@ final class SleepMonitor: NSObject, ObservableObject {
         lastAnalyzerRebuild = .distantPast
         resultsAtRebuild = nil
         windowMax = [:]
+        boostMax = [:]; rawAbove = [:]; boostAbove = [:]
+        boostDisabled = false
         isRecovering = false
         clipsTonight = 0
         recentClips = [:]
@@ -207,7 +216,52 @@ final class SleepMonitor: NSObject, ObservableObject {
         observer = obs
         let analyzer = SNAudioStreamAnalyzer(format: format)
         try analyzer.add(request, withObserver: obs)
-        tap.setAnalyzer(analyzer)
+        tap.setAnalyzer(analyzer, boosted: makeBoostedAnalyzer(format: format))
+    }
+
+    /// 建立對照用的 analyzer；任何失敗都只記 log、不影響主要分析
+    private func makeBoostedAnalyzer(format: AVAudioFormat) -> SNAudioStreamAnalyzer? {
+        guard !boostDisabled else { return nil }
+        do {
+            let request: SNClassifySoundRequest
+            if let r = boostRequest {
+                request = r
+            } else {
+                request = try SNClassifySoundRequest(classifierIdentifier: .version1)
+                request.windowDuration = CMTime(seconds: 1.5, preferredTimescale: 48_000)
+                request.overlapFactor = 0.5
+                boostRequest = request
+            }
+            let obs = boostObserver ?? ResultsObserver(
+                onResult: { _, tracked in
+                    Task { @MainActor [weak self] in self?.handleBoosted(tracked: tracked) }
+                },
+                onFailure: { detail in
+                    Task { @MainActor [weak self] in self?.handleBoostFailure(detail) }
+                })
+            boostObserver = obs
+            let a = SNAudioStreamAnalyzer(format: format)
+            try a.add(request, withObserver: obs)
+            return a
+        } catch {
+            append("對照 analyzer 建立失敗，今晚停用：\(Self.describe(error))")
+            boostDisabled = true
+            return nil
+        }
+    }
+
+    private func handleBoosted(tracked: [String: Double]) {
+        for (label, c) in tracked {
+            boostMax[label] = max(boostMax[label] ?? 0, c)
+            if let limit = thresholds[label], c >= limit { boostAbove[label, default: 0] += 1 }
+        }
+    }
+
+    private func handleBoostFailure(_ detail: String) {
+        guard !boostDisabled else { return }
+        boostDisabled = true
+        tap.dropBoosted()
+        append("對照 analyzer 失敗，今晚停用（主要分析不受影響）：\(detail)")
     }
 
     /// SoundAnalysis 失敗（常見於鎖屏後背景不允許用 GPU）：記錄完整錯誤並重建 analyzer
@@ -454,6 +508,13 @@ final class SleepMonitor: NSObject, ObservableObject {
                 "\($0.rawValue)=\(String(format: "%.2f", windowMax[$0.rawValue] ?? 0))"
             }.joined(separator: " "))
             windowMax = [:]
+            if !boostDisabled {
+                append("增益 +20dB 對照，最高信心（超過門檻視窗數 原始/增益）：" + TrackedSound.allCases.map {
+                    let k = $0.rawValue
+                    return "\(k)=\(String(format: "%.2f", boostMax[k] ?? 0))(\(rawAbove[k] ?? 0)/\(boostAbove[k] ?? 0))"
+                }.joined(separator: " "))
+            }
+            boostMax = [:]; rawAbove = [:]; boostAbove = [:]
             let lv = tap.takeLevelStats()
             append("音量：近10分 峰值 \(Int(lv.peak)) dBFS、平均 RMS \(Int(lv.rms)) dBFS")
         }
@@ -491,6 +552,7 @@ final class SleepMonitor: NSObject, ObservableObject {
         for (label, confidence) in tracked {
             windowMax[label] = max(windowMax[label] ?? 0, confidence)
             guard let limit = thresholds[label], confidence >= limit else { continue }
+            rawAbove[label, default: 0] += 1
             record(label: label, confidence: confidence, at: now)
         }
     }
