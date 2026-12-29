@@ -13,6 +13,11 @@ final class SleepMonitor: NSObject, ObservableObject {
     @Published private(set) var lastConfidence: Double = 0
     /// 最近一個體動 epoch 的活動量（milli-g）
     @Published private(set) var lastActivity: Double?
+    /// 智慧鬧鐘
+    @Published private(set) var alarmPlan: AlarmPlan?
+    @Published private(set) var alarmRinging = false
+    private let alarmPlayer = AlarmPlayer()
+    private var alarmWindowLogged = false
 
     /// 各類別的信心門檻（開始監測時從設定讀取）
     private var thresholds: [String: Double] = [:]
@@ -133,7 +138,85 @@ final class SleepMonitor: NSObject, ObservableObject {
         startWatchdog()
         UIApplicationIdle.disable()
         append("開始監測")
+        setupAlarm()
         saveSnapshot()
+    }
+
+    // MARK: - 智慧鬧鐘
+
+    private func setupAlarm() {
+        alarmRinging = false
+        alarmWindowLogged = false
+        alarmPlan = nil
+        guard AppSettings.alarmEnabled,
+              let plan = AlarmPlan.make(now: Date(), minutesOfDay: AppSettings.alarmMinutes,
+                                        windowMinutes: AppSettings.alarmWindow) else { return }
+        alarmPlan = plan
+        current?.alarmTarget = plan.target
+        current?.alarmWindowStart = plan.windowStart
+        let f = { (d: Date) in d.formatted(date: .omitted, time: .shortened) }
+        append("智慧鬧鐘：\(f(plan.windowStart))–\(f(plan.target))，窗口內近 1 分鐘 ≥ \(SmartAlarm.movesToWake) 個動作就響，最晚 \(f(plan.target))")
+        let target = plan.target
+        Task { @MainActor [weak self] in
+            let msg = await AlarmNotifier.schedule(at: target)
+            self?.append(msg)
+        }
+    }
+
+    private func checkAlarm() {
+        guard isRunning, let plan = alarmPlan, !alarmRinging, current?.alarmFired == nil else { return }
+        let now = Date()
+        if now >= plan.windowStart, !alarmWindowLogged {
+            alarmWindowLogged = true
+            append("鬧鐘窗口開始")
+        }
+        let recent = Array((current?.motion ?? []).suffix(2))
+        guard let reason = SmartAlarm.decide(plan: plan, now: now, recent: recent) else { return }
+        fireAlarm(reason: reason)
+    }
+
+    private func fireAlarm(reason: String) {
+        current?.alarmFired = Date()
+        current?.alarmReason = reason
+        do {
+            try alarmPlayer.start(fadeIn: 30)
+            alarmRinging = true
+            AlarmNotifier.cancel()     // App 自己響了，不需要備援通知
+            append("鬧鐘響了：\(reason)（\(Self.appStateDescription())，輸出 \(Self.routeDescription())）")
+        } catch {
+            append("鬧鐘鈴聲播放失敗，保留備援通知：\(Self.describe(error))")
+        }
+        saveSnapshot()
+    }
+
+    /// 使用者按下「關閉鬧鐘」
+    func dismissAlarm() {
+        guard alarmRinging else { return }
+        alarmPlayer.stop()
+        alarmRinging = false
+        let rang = current?.alarmFired.map { Int(Date().timeIntervalSince($0)) } ?? 0
+        append("鬧鐘已關閉（響了 \(rang) 秒）")
+    }
+
+    /// 試聽鈴聲 5 秒（設定音量用）
+    func testAlarmSound() {
+        guard !alarmRinging else { return }
+        if !isRunning {
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
+            try? AVAudioSession.sharedInstance().setActive(true)
+        }
+        do {
+            try alarmPlayer.start(fadeIn: 0)
+            append("試聽鬧鈴（輸出 \(Self.routeDescription())）")
+        } catch {
+            append("試聽鬧鈴失敗：\(Self.describe(error))")
+            return
+        }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard let self, !self.alarmRinging else { return }
+            self.alarmPlayer.stop()
+        }
     }
 
     /// 把進行中的 session（含未關閉事件）存檔，App 被系統關掉時才不會整晚資料全失
@@ -147,6 +230,9 @@ final class SleepMonitor: NSObject, ObservableObject {
 
     func stop() {
         guard isRunning else { return }
+        if alarmRinging { dismissAlarm() }
+        AlarmNotifier.cancel()
+        alarmPlan = nil
         stopWatchdog()
         removeSystemObservers()
         motion.stop()
@@ -479,6 +565,7 @@ final class SleepMonitor: NSObject, ObservableObject {
     private func watchdogTick() {
         guard isRunning else { return }
         watchdogTicks += 1
+        checkAlarm()
         saveSnapshot()
         let count = tap.buffersProcessed
         let stalled = count == lastBufferCount
@@ -526,6 +613,7 @@ final class SleepMonitor: NSObject, ObservableObject {
         guard isRunning, current != nil else { return }
         current?.motion?.append(epoch)
         lastActivity = epoch.activity
+        checkAlarm()
     }
 
     // MARK: - 事件處理

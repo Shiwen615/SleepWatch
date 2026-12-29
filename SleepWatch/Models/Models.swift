@@ -37,6 +37,11 @@ struct SleepSession: Codable, Identifiable, Hashable {
     var interrupted: Bool?
     /// 體動紀錄（每 30 秒一筆）；舊紀錄沒有這個欄位
     var motion: [MotionEpoch]?
+    /// 智慧鬧鐘：設定的最晚時間、實際響的時間與原因（沒開鬧鐘就是 nil）
+    var alarmTarget: Date?
+    var alarmWindowStart: Date?
+    var alarmFired: Date?
+    var alarmReason: String?
 
     var duration: TimeInterval { (end ?? Date()).timeIntervalSince(start) }
 
@@ -98,6 +103,21 @@ enum AppSettings {
 
     static let clipRetentionKey = "clipRetentionDays"
     static let defaultClipRetentionDays = 14
+
+    // 智慧鬧鐘
+    static let alarmEnabledKey = "alarm.enabled"
+    static let alarmMinutesKey = "alarm.minutesOfDay"     // 0 點起算的分鐘數
+    static let alarmWindowKey = "alarm.windowMinutes"
+    static let defaultAlarmMinutes = 7 * 60 + 30
+    static let defaultAlarmWindow = 30
+
+    static var alarmEnabled: Bool { UserDefaults.standard.bool(forKey: alarmEnabledKey) }
+    static var alarmMinutes: Int {
+        UserDefaults.standard.object(forKey: alarmMinutesKey) as? Int ?? defaultAlarmMinutes
+    }
+    static var alarmWindow: Int {
+        UserDefaults.standard.object(forKey: alarmWindowKey) as? Int ?? defaultAlarmWindow
+    }
 
     static var clipRetentionDays: Int {
         UserDefaults.standard.object(forKey: clipRetentionKey) as? Int ?? defaultClipRetentionDays

@@ -31,10 +31,27 @@ struct MonitorView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Text("體動：\(monitor.lastActivity.map { String(format: "%.1f mg", $0) } ?? "收集中…")")
                     .font(.caption).foregroundStyle(.secondary)
+                if let plan = monitor.alarmPlan {
+                    Label("鬧鐘 \(plan.windowStart.formatted(date: .omitted, time: .shortened))–\(plan.target.formatted(date: .omitted, time: .shortened))",
+                          systemImage: "alarm")
+                        .font(.caption).foregroundStyle(.orange)
+                }
             } else {
                 Text("把手機放在床墊上、枕頭旁，接上充電器").foregroundStyle(.secondary)
+                AlarmSettingsCard()
             }
             Spacer()
+            if monitor.alarmRinging {
+                Button {
+                    monitor.dismissAlarm()
+                } label: {
+                    Label("關閉鬧鐘", systemImage: "alarm.waves.left.and.right")
+                        .font(.title.bold()).frame(maxWidth: .infinity).padding(.vertical, 28)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+                .padding(.horizontal)
+            }
             Button {
                 monitor.isRunning ? monitor.stop() : monitor.start(store: store)
             } label: {
@@ -51,6 +68,56 @@ struct MonitorView: View {
 
     func timerString(_ t: TimeInterval) -> String {
         let s = Int(t); return String(format: "%02d:%02d:%02d", s/3600, s%3600/60, s%60)
+    }
+}
+
+/// 開始監測前設定智慧鬧鐘
+struct AlarmSettingsCard: View {
+    @EnvironmentObject var monitor: SleepMonitor
+    @AppStorage(AppSettings.alarmEnabledKey) private var enabled = false
+    @AppStorage(AppSettings.alarmMinutesKey) private var minutes = AppSettings.defaultAlarmMinutes
+    @AppStorage(AppSettings.alarmWindowKey) private var window = AppSettings.defaultAlarmWindow
+
+    private var time: Binding<Date> {
+        Binding(get: {
+            Calendar.current.date(bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: Date()) ?? Date()
+        }, set: { d in
+            let c = Calendar.current.dateComponents([.hour, .minute], from: d)
+            minutes = (c.hour ?? 7) * 60 + (c.minute ?? 30)
+        })
+    }
+
+    private var windowStartText: String {
+        let start = (minutes - window + 24 * 60) % (24 * 60)
+        return String(format: "%02d:%02d", start / 60, start % 60)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle(isOn: $enabled) {
+                Label("智慧鬧鐘", systemImage: "alarm")
+            }
+            if enabled {
+                DatePicker("最晚起床", selection: time, displayedComponents: .hourAndMinute)
+                Picker("喚醒窗口", selection: $window) {
+                    ForEach([10, 20, 30, 45, 60], id: \.self) { Text("\($0) 分鐘").tag($0) }
+                }
+                Text("\(windowStartText) 之後偵測到翻身就叫醒，最晚 \(String(format: "%02d:%02d", minutes / 60, minutes % 60)) 一定響。鈴聲用媒體音量，30 秒內漸強。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("試聽鈴聲 5 秒") { monitor.testAlarmSound() }
+                    .font(.caption)
+            }
+        }
+        .padding()
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal)
+        .onChange(of: enabled) { on in
+            guard on else { return }
+            Task { @MainActor in
+                let ok = await AlarmNotifier.requestAuthorization()
+                AppLog.shared.append("通知權限：\(ok ? "已允許" : "未允許（只靠 App 內鈴聲）")")
+            }
+        }
     }
 }
 
@@ -159,6 +226,9 @@ struct SessionDetailView: View {
                         LabeledContent(st.displayName, value: formatDuration(sum.time[st] ?? 0))
                     }
                     LabeledContent("中途醒來", value: "\(sum.awakenings) 次")
+                    if let target = session.alarmTarget {
+                        LabeledContent("鬧鐘", value: alarmText(target))
+                    }
                 } header: {
                     Text("睡眠（估計）")
                 } footer: {
@@ -245,6 +315,12 @@ struct SessionDetailView: View {
         } message: {
             Text(player.errorMessage ?? "")
         }
+    }
+
+    func alarmText(_ target: Date) -> String {
+        let t = { (d: Date) in d.formatted(date: .omitted, time: .shortened) }
+        guard let fired = session.alarmFired else { return "設定 \(t(target))，沒有響" }
+        return "\(t(fired)) 響（\(session.alarmReason ?? "")）"
     }
 
     /// 例如「0.73 · 24 聲 · 6 分 10 秒」
