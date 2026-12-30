@@ -1,7 +1,7 @@
 import AVFoundation
 
 /// 鬧鐘鈴聲：程式合成的三音和弦（不需要音檔資源），循環播放並漸強。
-/// 透過監測中的 `.playAndRecord` session 播放，App 在背景也能響。
+/// 響鈴時 SleepMonitor 會先停錄音、把 session 切成 `.playback`（與試聽相同），App 在背景也能響。
 @MainActor
 final class AlarmPlayer {
     private var player: AVAudioPlayer?
@@ -35,9 +35,10 @@ final class AlarmPlayer {
         player = nil
     }
 
-    /// 合成 2.4 秒的鈴聲（C6-E6-G6 琶音 + 停頓），寫成暫存 .caf，之後重複使用
+    /// 合成 2.4 秒的鈴聲（C6-E6-G6 琶音 + 停頓），寫成暫存 .caf，之後重複使用。
+    /// v2：正規化到峰值 0.9（v1 峰值約 0.37，小了約 8 dB）
     nonisolated static func toneURL() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("alarm-tone-v1.caf")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("alarm-tone-v2.caf")
         if FileManager.default.fileExists(atPath: url.path) { return url }
         let sr = 44_100.0
         let seconds = 2.4
@@ -55,7 +56,13 @@ final class AlarmPlayer {
                 let env = exp(-dt * 4) * min(1, dt / 0.005)
                 v += env * (sin(2 * .pi * f * dt) + 0.3 * sin(4 * .pi * f * dt))
             }
-            ch[i] = Float(v * 0.22)
+            ch[i] = Float(v)
+        }
+        var peak: Float = 0
+        for i in 0..<Int(buf.frameLength) { peak = max(peak, abs(ch[i])) }
+        if peak > 0 {
+            let gain = 0.9 / peak
+            for i in 0..<Int(buf.frameLength) { ch[i] *= gain }
         }
         do {
             let file = try AVAudioFile(forWriting: url, settings: fmt.settings)
