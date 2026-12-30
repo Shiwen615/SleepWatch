@@ -1,19 +1,25 @@
 import Foundation
 
-/// 睡眠階段（估計值）。只靠手機在床墊上的體動 + 聲音事件做啟發式判斷，不是醫療等級的分期。
+/// 體動三態（粗估）。只靠手機在床墊上的體動 + 說話事件判斷，不代表睡眠深淺：
+/// 手機做不到這件事（docs/research.md 第 3 節）。
 enum SleepStage: Int, CaseIterable, Codable {
-    case awake = 0, light = 1, deep = 2
+    /// 動作多或在說話；入睡前與起床後也算
+    case awake = 0
+    /// 這 30 秒有動作，但不到清醒
+    case moving = 1
+    /// 這 30 秒沒有動作
+    case quiet = 2
 
     var displayName: String {
         switch self {
         case .awake: return "清醒"
-        case .light: return "淺眠"
-        case .deep: return "深眠"
+        case .moving: return "有動作"
+        case .quiet: return "安靜"
         }
     }
 }
 
-/// 連續相同階段的一段時間
+/// 連續相同狀態的一段時間
 struct StageSegment: Hashable {
     var stage: SleepStage
     var start: Date
@@ -23,30 +29,28 @@ struct StageSegment: Hashable {
 
 struct SleepSummary {
     var segments: [StageSegment]
-    /// 入睡時間（第一段持續 ≥ 10 分鐘的睡眠開始）
+    /// 入睡時間（粗估）
     var sleepOnset: Date?
-    /// 最後醒來時間
+    /// 最後醒來時間（粗估）
     var wakeTime: Date?
     var inBed: TimeInterval
+    /// 入睡到起床之間「安靜＋有動作」的時間。躺著不動的清醒也會算進來，所以是粗估
     var totalSleep: TimeInterval
     var time: [SleepStage: TimeInterval]
-    /// 入睡後醒來（清醒 ≥ 1 分鐘）的次數
-    var awakenings: Int
-    var efficiency: Double { inBed > 0 ? totalSleep / inBed : 0 }
 }
 
 /// 純函式分期，參數都在這裡，方便日後依實測調整。
+/// 不提供睡眠效率與中途醒來次數：手機放床上量不準（docs/research.md 第 3 節）。
 enum SleepStager {
     /// 單一 epoch 動作數達到這個值就算清醒
     static let awakeMoves = 10
     /// 加權視窗分數達到這個值就算清醒
     static let awakeScore = 12.0
-    /// 前後各幾個 epoch 完全沒有動作才算深眠（10 = 前後各 5 分鐘）
-    static let deepQuietEpochs = 10
-    /// 深眠時活動量不能超過「整晚基準（第 20 百分位）」的倍數
-    static let deepActivityFactor = 1.3
-    /// 入睡判定：之後至少連續這麼多 epoch 非清醒（20 = 10 分鐘）
+    /// 入睡判定：之後至少連續這麼多 epoch 不是清醒（20 = 10 分鐘）……
     static let onsetEpochs = 20
+    /// ……而且這段時間的動作總數不超過這個值。
+    /// 第二晚入睡前 10 分鐘有 86 個動作，每個 epoch 都不到清醒，舊規則因此判得太早
+    static let onsetMaxMoves = 10
     /// 說話事件視為清醒
     static let awakeLabels: Set<String> = ["speech"]
 
@@ -56,8 +60,7 @@ enum SleepStager {
     static func summarize(_ session: SleepSession) -> SleepSummary? {
         guard let motion = session.motion, motion.count >= 4 else { return nil }
         let epochs = motion.sorted { $0.start < $1.start }
-        let base = baseline(epochs)
-        var stages = epochs.indices.map { classify(epochs, at: $0, baseline: base) }
+        var stages = epochs.indices.map { classify(epochs, at: $0) }
 
         // 說話事件期間視為清醒
         for (i, e) in epochs.enumerated() {
@@ -67,12 +70,11 @@ enum SleepStager {
             }
         }
 
-        stages = smooth(stages)
-
         // 入睡前、最後醒來後都算清醒
-        let onsetIndex = firstSustainedSleep(stages)
-        let lastSleepIndex = stages.lastIndex(where: { $0 != .awake })
-        if let onset = onsetIndex, let last = lastSleepIndex, onset <= last {
+        var asleep: (onset: Int, last: Int)?
+        if let onset = firstSustainedSleep(stages, moves: epochs.map(\.moves)),
+           let last = stages.lastIndex(where: { $0 != .awake }), onset <= last {
+            asleep = (onset, last)
             for i in 0..<onset { stages[i] = .awake }
             for i in (last + 1)..<stages.count { stages[i] = .awake }
         } else {
@@ -82,35 +84,20 @@ enum SleepStager {
         let segments = makeSegments(epochs, stages)
         var time: [SleepStage: TimeInterval] = [:]
         for s in segments { time[s.stage, default: 0] += s.duration }
-        let total = (time[.light] ?? 0) + (time[.deep] ?? 0)
-
-        var awakenings = 0
-        if let onset = onsetIndex, let last = lastSleepIndex, onset <= last {
-            let mid = segments.filter {
-                $0.stage == .awake && $0.start > epochs[onset].start && $0.start < epochs[last].start && $0.duration >= 60
-            }
-            awakenings = mid.count
-        }
+        let total = (time[.moving] ?? 0) + (time[.quiet] ?? 0)
 
         let inBedEnd = session.end ?? epochs.last.map { $0.start.addingTimeInterval($0.duration) } ?? session.start
         return SleepSummary(
             segments: segments,
-            sleepOnset: onsetIndex.map { epochs[$0].start },
-            wakeTime: lastSleepIndex.map { epochs[$0].start.addingTimeInterval(epochs[$0].duration) },
+            sleepOnset: asleep.map { epochs[$0.onset].start },
+            wakeTime: asleep.map { epochs[$0.last].start.addingTimeInterval(epochs[$0.last].duration) },
             inBed: inBedEnd.timeIntervalSince(session.start),
             totalSleep: total,
-            time: time,
-            awakenings: awakenings)
+            time: time)
     }
 
-    /// 整晚活動量的第 20 百分位，當作「靜止」基準（感測器雜訊因手機與床墊而異）
-    static func baseline(_ epochs: [MotionEpoch]) -> Double {
-        let sorted = epochs.map(\.activity).sorted()
-        guard !sorted.isEmpty else { return 0 }
-        return sorted[min(sorted.count - 1, sorted.count / 5)]
-    }
-
-    static func classify(_ epochs: [MotionEpoch], at i: Int, baseline: Double) -> SleepStage {
+    /// 只看這 30 秒的動作數，清醒另外參考前後的加權分數
+    static func classify(_ epochs: [MotionEpoch], at i: Int) -> SleepStage {
         let center = weights.count / 2
         var score = 0.0
         for (k, w) in weights.enumerated() {
@@ -119,33 +106,23 @@ enum SleepStager {
             score += w * Double(epochs[j].moves)
         }
         if epochs[i].moves >= awakeMoves || score >= awakeScore { return .awake }
-
-        let lo = max(0, i - deepQuietEpochs)
-        let hi = min(epochs.count - 1, i + deepQuietEpochs)
-        let quiet = epochs[lo...hi].allSatisfy { $0.moves == 0 }
-        if quiet && epochs[i].activity <= baseline * deepActivityFactor { return .deep }
-        return .light
+        return epochs[i].moves > 0 ? .moving : .quiet
     }
 
-    /// 移除只出現一個 epoch 的階段跳動
-    static func smooth(_ s: [SleepStage]) -> [SleepStage] {
-        guard s.count >= 3 else { return s }
-        var out = s
-        for i in 1..<(s.count - 1) where s[i - 1] == s[i + 1] && s[i] != s[i - 1] {
-            // 清醒保留（短暫醒來是真的），只平滑淺眠/深眠之間的跳動
-            if s[i] != .awake { out[i] = s[i - 1] }
+    /// 第一個「之後 10 分鐘都不是清醒、動作也很少」的 epoch
+    static func firstSustainedSleep(_ s: [SleepStage], moves: [Int]) -> Int? {
+        guard s.count >= onsetEpochs else {
+            // 整晚太短：退而求其次，取第一個非清醒
+            return s.firstIndex(where: { $0 != .awake })
         }
-        return out
-    }
-
-    static func firstSustainedSleep(_ s: [SleepStage]) -> Int? {
-        var run = 0
-        for (i, st) in s.enumerated() {
-            run = st == .awake ? 0 : run + 1
-            if run >= onsetEpochs { return i - run + 1 }
+        for i in 0...(s.count - onsetEpochs) {
+            let range = i..<(i + onsetEpochs)
+            if range.allSatisfy({ s[$0] != .awake }),
+               range.reduce(0, { $0 + moves[$1] }) <= onsetMaxMoves {
+                return i
+            }
         }
-        // 整晚太短：退而求其次，取第一個非清醒
-        return s.count < onsetEpochs ? s.firstIndex(where: { $0 != .awake }) : nil
+        return nil
     }
 
     static func makeSegments(_ epochs: [MotionEpoch], _ stages: [SleepStage]) -> [StageSegment] {

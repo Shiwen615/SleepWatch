@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 目的與不宣稱的事
 - 最優先回答「有沒有打鼾、趨勢如何」，下一階段是「哪些做法能減少打鼾」；睡眠圖與鬧鐘為輔。取捨時以打鼾數據跨晚可比為先。
-- UI、文件與 log 的用語限於證據支持的範圍：體動只說「清醒／安靜／有動作」，總睡眠標「粗估」。深眠與淺眠、呼吸中止、是誰在打鼾，這支手機都判斷不了。（App 目前仍顯示深眠與淺眠，由 T5.3 改掉。）
+- UI、文件與 log 的用語限於證據支持的範圍：體動只說「清醒／安靜／有動作」，總睡眠標「粗估」。深眠與淺眠、呼吸中止、是誰在打鼾，這支手機都判斷不了。App 與匯出檔裡不要出現「深眠」「淺眠」（有單元測試把關狀態名稱）。
 - 改動偵測、分期、鬧鐘或背景錄音之前，先讀 `docs/research.md` 的對應章節：第 3 節是能與不能量測的項目，第 4 節是平台限制，第 6 節是選項與實驗晚數。
 
 ## 開發環境的限制（重要）
@@ -39,7 +39,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - `Models/Export.swift`：JSON / CSV 匯出。
 - `Logging/AppLog.swift`：見上方 Log 說明。
 - `Alarm/SmartAlarm.swift`：`AlarmPlan`、`SmartAlarm.decide`（窗口內體動觸發、最晚時間保底，純函式）、`AlarmNotifier`（本地通知備援）。`Alarm/AlarmPlayer.swift`：程式合成鈴聲、漸強循環播放。
-- `Analysis/SleepStager.swift`：體動三態分期（純函式）。
+- `Analysis/SleepStager.swift`：體動三態（清醒／有動作／安靜，純函式），入睡要之後 10 分鐘不是清醒且動作 ≤ 10。不提供睡眠效率與中途醒來。
 - `Analysis/SnoreMetrics.swift`：打鼾主要指標「每小時超標視窗數」、有效夜判定、同晚合併（中午 12 點為界），純函式。資料來自 `SleepSession.snoreBlocks`（每 10 分鐘的視窗數 + 打鼾信心直方圖 + 音量），門檻改了可重算。
 - 每晚的條件：`SleepSession.conditions`（自動：`Detector.version`、門檻、iOS、麥克風、build）與 `notes`（使用者：位置、有無他人、很累／晚睡、備註、起床評分）。改到偵測結果的程式要把 `Detector.version` 加 1。
 - 實驗功能（設定頁，`AppSettings.experiment*`）：不穩定或耗電的功能預設關，測試時再開。

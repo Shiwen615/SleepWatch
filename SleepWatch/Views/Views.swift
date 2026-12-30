@@ -260,7 +260,7 @@ struct HistoryView: View {
             snore = "打鼾 \(Int(s.totalSeconds(of: "snoring") / 60)) 分"
         }
         if s.end != nil, let sum = SleepStager.summarize(s) {
-            return "睡眠 \(formatDuration(sum.totalSleep)) · 效率 \(Int(sum.efficiency * 100))% · \(snore)"
+            return "睡眠約 \(formatDuration(sum.totalSleep))（粗估）· \(snore)"
         }
         return "在床 \(formatDuration(s.duration)) · \(snore)"
     }
@@ -300,8 +300,8 @@ struct HypnogramView: View {
     private func color(_ s: SleepStage) -> Color {
         switch s {
         case .awake: return .orange
-        case .light: return .cyan
-        case .deep: return .indigo
+        case .moving: return .cyan
+        case .quiet: return .indigo
         }
     }
 }
@@ -323,21 +323,19 @@ struct SessionDetailView: View {
             if let sum = summary {
                 Section {
                     HypnogramView(summary: sum, domain: domain)
-                    LabeledContent("入睡", value: sum.sleepOnset?.formatted(date: .omitted, time: .shortened) ?? "—")
-                    LabeledContent("起床", value: sum.wakeTime?.formatted(date: .omitted, time: .shortened) ?? "—")
-                    LabeledContent("總睡眠", value: formatDuration(sum.totalSleep))
-                    LabeledContent("睡眠效率", value: "\(Int(sum.efficiency * 100))%")
+                    LabeledContent("入睡（粗估）", value: sum.sleepOnset?.formatted(date: .omitted, time: .shortened) ?? "—")
+                    LabeledContent("起床（粗估）", value: sum.wakeTime?.formatted(date: .omitted, time: .shortened) ?? "—")
+                    LabeledContent("總睡眠（粗估）", value: formatDuration(sum.totalSleep))
                     ForEach(SleepStage.allCases, id: \.self) { st in
                         LabeledContent(st.displayName, value: formatDuration(sum.time[st] ?? 0))
                     }
-                    LabeledContent("中途醒來", value: "\(sum.awakenings) 次")
                     if let target = session.alarmTarget {
                         LabeledContent("鬧鐘", value: alarmText(target))
                     }
                 } header: {
-                    Text("睡眠（估計）")
+                    Text("睡眠與體動（粗估）")
                 } footer: {
-                    Text("依手機在床墊上感測到的體動推估，不是醫療等級的睡眠分期。")
+                    Text("依手機在床墊上感測到的體動推估。安靜：這 30 秒沒有動作；有動作：有動作但不多；清醒：動作很多或在說話，入睡前與起床後也算。總睡眠是安靜加有動作，躺著沒動的清醒也會算進去。這些狀態不代表睡眠深淺。")
                 }
             }
             if let n = SnoreMetrics.night(containing: session, in: store.sessions,

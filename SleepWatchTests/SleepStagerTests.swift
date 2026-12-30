@@ -23,16 +23,42 @@ final class SleepStagerTests: XCTestCase {
         XCTAssertEqual(sum.sleepOnset, t0.addingTimeInterval(40 * 30))
         XCTAssertEqual(sum.wakeTime, t0.addingTimeInterval(400 * 30))
         XCTAssertEqual(sum.totalSleep, 360 * 30, accuracy: 1)
-        XCTAssertGreaterThan(sum.time[.deep] ?? 0, 2.5 * 3600)
-        XCTAssertEqual(sum.awakenings, 0)
-        XCTAssertEqual(sum.efficiency, 360.0 / 420.0, accuracy: 0.01)
+        XCTAssertEqual(sum.time[.quiet] ?? 0, 360 * 30, accuracy: 1)
+        XCTAssertEqual(sum.time[.awake] ?? 0, 60 * 30, accuracy: 1)
     }
 
-    /// 睡眠中間清醒 5 分鐘要算一次中途醒來
-    func testMidNightAwakening() throws {
+    /// 有動作但不到清醒的 epoch 單獨標成「有動作」，仍算進總睡眠
+    func testMovingEpochsAreNotQuiet() throws {
+        var moves = Array(repeating: 0, count: 200)
+        for i in [60, 61, 120] { moves[i] = 3 }
+        let sum = try XCTUnwrap(SleepStager.summarize(session(moves)))
+        XCTAssertEqual(sum.time[.moving] ?? 0, 3 * 30, accuracy: 1)
+        XCTAssertEqual(sum.time[.quiet] ?? 0, 197 * 30, accuracy: 1)
+        XCTAssertEqual(sum.totalSleep, 200 * 30, accuracy: 1)
+    }
+
+    /// 第二晚的情況：入睡前 10 分鐘一直小動（每 30 秒 4 下，都不到清醒），不能算已入睡
+    func testRestlessStartDelaysOnset() throws {
+        let moves = Array(repeating: 4, count: 20) + Array(repeating: 0, count: 300)
+        let sum = try XCTUnwrap(SleepStager.summarize(session(moves)))
+        let onset = try XCTUnwrap(sum.sleepOnset)
+        // 之後 10 分鐘的動作總數 ≤ 10 才算入睡，最早只能在小動期的最後 1 分鐘
+        XCTAssertGreaterThanOrEqual(onset, t0.addingTimeInterval(18 * 30))
+        XCTAssertLessThanOrEqual(onset, t0.addingTimeInterval(20 * 30))
+    }
+
+    /// 睡眠中間清醒 5 分鐘：標成清醒，不算進總睡眠
+    func testMidNightAwakeIsNotSleep() throws {
         let moves = Array(repeating: 0, count: 120) + Array(repeating: 15, count: 10) + Array(repeating: 0, count: 120)
         let sum = try XCTUnwrap(SleepStager.summarize(session(moves)))
-        XCTAssertEqual(sum.awakenings, 1)
+        XCTAssertEqual(sum.time[.awake] ?? 0, 10 * 30, accuracy: 1)
+        XCTAssertEqual(sum.totalSleep, 240 * 30, accuracy: 1)
+    }
+
+    /// 不宣稱睡眠深淺：狀態名稱裡沒有「眠」
+    func testStageNamesMakeNoDepthClaim() {
+        XCTAssertEqual(SleepStage.allCases.map(\.displayName), ["清醒", "有動作", "安靜"])
+        XCTAssertFalse(SleepStage.allCases.contains { $0.displayName.contains("眠") })
     }
 
     /// 說話事件期間算清醒

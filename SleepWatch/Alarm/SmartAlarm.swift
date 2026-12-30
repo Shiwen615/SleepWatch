@@ -20,7 +20,7 @@ struct AlarmPlan: Equatable {
 
 /// 觸發規則（純函式，方便日後調整）。
 /// 目前只看體動，不看睡眠分期：分期需要前後 ±10 個 epoch，即時判斷不可靠。
-/// 手機放床墊上時，熟睡時幾乎 0 個動作，淺眠翻身時一個 epoch 會有好幾個。
+/// 手機放床墊上時，睡著不動幾乎是 0 個動作，翻身時一個 epoch 會有好幾個。
 enum SmartAlarm {
     /// 最近 1 分鐘（2 個 epoch）動作數達到這個值就叫醒
     static let movesToWake = 5
