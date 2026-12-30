@@ -15,7 +15,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - gh 不在 Git Bash 的 PATH，用 `"/c/Program Files/GitHub CLI/gh.exe"`。
 - 安裝：在 Windows 上用 Sideloadly + Apple ID 簽名裝進 iPhone（免費帳號每 7 天要重簽一次）。完整環境設定見 `README.md`。
 - repo 是 public：逐晚的時刻、睡眠時數、醒來次數只寫進 `docs/nights.local.md`（已 gitignore，分析某一晚時先讀它），commit 訊息、註解與其他文件只寫技術結論（音量、信心、錯誤碼）。
-- 沒有 Xcode console，除錯靠 App 內的 Log 分頁。新功能要把重要狀態寫進 log：MainActor 上用 `AppLog.shared.append(_:)`，其他執行緒用 `AppLog.post(_:)`。記憶體保留 300 行，同時寫入 `Documents/logs/yyyy-MM-dd.log`（中午 12 點換檔，保留最近 3 晚）。
+- 沒有 Xcode console，除錯靠 App 內的 Log 分頁。新功能要把重要狀態寫進 log：MainActor 上用 `AppLog.shared.append(_:)`，其他執行緒用 `AppLog.post(_:)`。記憶體保留 300 行，同時寫入 `Documents/logs/yyyy-MM-dd.log`（中午 12 點換檔，保留最近 3 晚）。Log 分頁可「只看重點」（`AppLog.isRoutine` 藏起每 10 分鐘的例行心跳），也能分享整個檔案；新增的例行行要加進 `isRoutine`，重要狀態不要用那些開頭。
 - Xcode 專案由 **XcodeGen** 從 `project.yml` 產生。不要提交 `.xcodeproj`（已在 `.gitignore`）；`sources: [SleepWatch]` 會遞迴納入該資料夾下所有 `.swift`，新增檔案不需改設定。Info.plist 的設定（權限文字、`UIBackgroundModes` 等）改在 `project.yml`。
 
 ## 修改流程
@@ -28,7 +28,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 資料流：`SleepMonitor`（錄音 + 分類 + 體動）→ 事件與體動寫進 `SleepSession` → 每 60 秒快照、停止時 `SessionStore.save` 存成 JSON → `Views` 讀取顯示。
 
 - `App/SleepWatchApp.swift`：`@main`，建立 `SessionStore` 與 `SleepMonitor`，連同 `AppLog.shared` 以 `environmentObject` 注入 `RootView`。`App/BuildInfo.swift` 由 CI 覆寫。
-- `Audio/SleepMonitor.swift`（`@MainActor`）：`AVAudioEngine` 麥克風 tap → `SNAudioStreamAnalyzer`（`.version1`，視窗 1.5s / overlap 0.5）。看每個 `TrackedSound` 類別自己的信心（不限 top-3），≥ 該類門檻（`AppSettings`，設定頁可調）才算事件；同 label 持續偵測就延長，超過 `eventGap`（打鼾 30s、其他 4s）關閉，`hits` 記聲數。事件開始時存 10 秒 AAC `.m4a`（含觸發前 3 秒 pre-roll；一次一段，每晚 80 段、同類 30 分鐘 5 段上限）。
+- `Audio/SleepMonitor.swift`（`@MainActor`）：`AVAudioEngine` 麥克風 tap → `SNAudioStreamAnalyzer`（`.version1`，視窗 1.5s / overlap 0.5）。看每個 `TrackedSound` 類別自己的信心（不限 top-3），≥ 該類門檻（`AppSettings`，設定頁可調）才算事件；同 label 持續偵測就延長，超過 `eventGap`（打鼾 30s、其他 4s）關閉，`hits` 記聲數。事件開始時存 10 秒 AAC `.m4a`（含觸發前 3 秒 pre-roll；一次一段，每晚 80 段、同類 30 分鐘 5 段、同類間隔 ≥ 3 分鐘）。
   - 復原：監聽 interruption / routeChange / `AVAudioEngineConfigurationChange` / mediaServicesWereReset，重建 pipeline；60 秒看門狗檢查 buffer 是否還在流動並快照 session；每 10 分鐘寫心跳 log。
   - 背景運作靠 `.playAndRecord` + `UIBackgroundModes: [audio, processing]`，監測期間關閉 idle timer。`processing` 是鎖屏後分類恢復正常時一起加的，因果未證實，保留它。
 - `Audio/TapProcessor.swift`：tap 端狀態（analyzer、frame 位置、片段檔），全部限定在自己的序列 queue，`@unchecked Sendable`。tap block 在 nonisolated static func 建立，避免被推斷成 MainActor。

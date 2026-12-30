@@ -541,6 +541,9 @@ struct SnoreNightSection: View {
             if let b = night.boostPerHour {
                 LabeledContent("增益版每小時超標視窗", value: fmt(b))
             }
+            if let fg = night.foregroundFraction {
+                LabeledContent("螢幕亮著（App 在前景）", value: "\(Int((fg * 100).rounded()))%")
+            }
             if night.sessions.count > 1 {
                 LabeledContent("合併紀錄", value: "\(night.sessions.count) 筆")
             }
@@ -622,12 +625,31 @@ struct LogView: View {
     /// nil = 即時（記憶體內最近 300 行）；否則為 log 檔檔名
     @State private var selectedFile: String?
     @State private var files: [URL] = []
+    /// 只看重點：藏起每 10 分鐘的例行心跳，整晚的 log 才貼得完
+    @AppStorage("log.highlightsOnly") private var highlightsOnly = false
 
-    private var text: String {
-        if let name = selectedFile, let url = files.first(where: { $0.lastPathComponent == name }) {
-            return log.contents(of: url)
+    private var selectedURL: URL? {
+        selectedFile.flatMap { name in files.first { $0.lastPathComponent == name } }
+    }
+
+    private var allLines: [String] {
+        if let url = selectedURL {
+            return log.contents(of: url).components(separatedBy: "\n").filter { !$0.isEmpty }
         }
-        return log.lines.joined(separator: "\n")
+        return log.lines
+    }
+
+    private var shownLines: [String] {
+        highlightsOnly ? allLines.filter { !AppLog.isRoutine($0) } : allLines
+    }
+
+    private var text: String { shownLines.joined(separator: "\n") }
+
+    private var sourceHint: String {
+        if selectedFile == nil {
+            return "即時：記憶體內最近 \(AppLog.maxLines) 行，看不到整晚；整晚請選上面的日期。顯示 \(shownLines.count) 行"
+        }
+        return "整晚的 log 檔。顯示 \(shownLines.count) / \(allLines.count) 行"
     }
 
     var body: some View {
@@ -642,6 +664,15 @@ struct LogView: View {
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal)
+                Toggle("只看重點（藏起例行心跳）", isOn: $highlightsOnly)
+                    .font(.footnote)
+                    .padding(.horizontal)
+                    .padding(.top, 6)
+                Text(verbatim: sourceHint)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
                 ScrollView {
                     Text(text)
                         .font(.caption.monospaced())
@@ -652,6 +683,10 @@ struct LogView: View {
             }
             .navigationTitle("Log")
             .toolbar {
+                if let url = selectedURL {
+                    // 整個檔案（不受「只看重點」影響），貼不下時用這個
+                    ShareLink(item: url) { Label("分享檔案", systemImage: "doc") }
+                }
                 ShareLink(item: text)
             }
             .onAppear { files = log.files() }

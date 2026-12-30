@@ -52,6 +52,8 @@ enum SnoreMetrics {
         let boostAboveWindows: Int?
         let snoreHits: Int
         let coverage: Double
+        /// 有記錄前後景的時段中，App 在前景（螢幕亮著）的視窗占比；舊紀錄是 nil
+        let foregroundFraction: Double?
         let invalidReasons: [String]
 
         var isValid: Bool { invalidReasons.isEmpty }
@@ -107,6 +109,12 @@ enum SnoreMetrics {
             }.reduce(0) { $0 + ($1.hits ?? 1) }
         }
 
+        let tracked = blocks.filter { $0.foregroundWindows != nil }
+        let trackedWindows = tracked.reduce(0) { $0 + $1.windows }
+        let foreground = trackedWindows > 0
+            ? Double(tracked.reduce(0) { $0 + ($1.foregroundWindows ?? 0) }) / Double(trackedWindows)
+            : nil
+
         let expected = monitored / windowHop
         let coverage = expected > 0 ? Double(windows) / expected : 0
         let silent = blocks.filter { ($0.peakDB ?? 0) <= silentPeakDB }
@@ -136,7 +144,8 @@ enum SnoreMetrics {
         return Night(key: key, sessions: sessions, threshold: threshold, monitored: monitored,
                      windows: windows, aboveWindows: above,
                      boostWindows: boostWindows, boostAboveWindows: boostAbove,
-                     snoreHits: hits, coverage: coverage, invalidReasons: reasons)
+                     snoreHits: hits, coverage: coverage, foregroundFraction: foreground,
+                     invalidReasons: reasons)
     }
 
     /// 停止監測時寫進 log 的整晚合計（與詳細頁同一套計算）
@@ -144,6 +153,7 @@ enum SnoreMetrics {
         let f = { (x: Double?) in x.map { String(format: "%.1f", $0) } ?? "—" }
         var s = "整晚合計（門檻 \(String(format: "%.2f", n.threshold))，\(n.sessions.count) 筆紀錄）：監測 \(Int(n.monitored / 60)) 分、視窗 \(n.windows)（覆蓋 \(Int(n.coverage * 100))%）、超標 \(n.aboveWindows)、每小時超標視窗 \(f(n.perHour))、每小時聲數 \(f(n.hitsPerHour))"
         if let b = n.boostPerHour { s += "、增益版每小時超標視窗 \(String(format: "%.1f", b))" }
+        if let fg = n.foregroundFraction { s += "、前景 \(Int((fg * 100).rounded()))%" }
         s += n.isValid ? "，有效" : "，無效：" + n.invalidReasons.joined(separator: "；")
         return s
     }

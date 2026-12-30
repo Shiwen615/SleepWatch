@@ -54,6 +54,9 @@ struct SnoreBlock: Codable, Hashable {
     /// 這段時間的音量（dBFS；-120 代表完全靜音）
     var peakDB: Double?
     var rmsDB: Double?
+    /// 其中 App 在前景（螢幕亮著、畫面在 App 上）時分析的視窗數。
+    /// 前景與鎖屏時分類器可能跑在不同硬體上，基線要每晚一致才能比
+    var foregroundWindows: Int?
 }
 
 /// 一晚的監測紀錄

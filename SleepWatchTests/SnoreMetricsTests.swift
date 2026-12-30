@@ -100,6 +100,21 @@ final class SnoreMetricsTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(n.hitsPerHour), 10.0 / 6, accuracy: 0.001)
     }
 
+    func testForegroundFractionIgnoresBlocksWithoutTheField() throws {
+        var s = session(date(28, 23, 0), blocks: 4)
+        s.snoreBlocks?[0].foregroundWindows = 800       // 整段螢幕亮著
+        s.snoreBlocks?[1].foregroundWindows = 200
+        s.snoreBlocks?[2].foregroundWindows = 0
+        // 第 4 段是舊版存的（nil），不列入分母
+        let n = try XCTUnwrap(SnoreMetrics.nights([s], threshold: 0.4, calendar: cal).first)
+        XCTAssertEqual(try XCTUnwrap(n.foregroundFraction), 1000.0 / 2400, accuracy: 0.001)
+        XCTAssertTrue(SnoreMetrics.logLine(n).contains("前景 42%"))
+
+        let old = session(date(29, 23, 0), blocks: 4)
+        let m = try XCTUnwrap(SnoreMetrics.nights([old], threshold: 0.4, calendar: cal).first)
+        XCTAssertNil(m.foregroundFraction)
+    }
+
     func testOldSessionsWithoutBlocksAreSkipped() {
         var old = SleepSession(start: date(20, 23, 0))
         old.end = date(21, 7, 0)

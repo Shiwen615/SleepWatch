@@ -67,6 +67,7 @@ final class SleepMonitor: NSObject, ObservableObject {
     private var blockHist = SnoreMetrics.emptyHistogram()
     private var blockBoostWindows = 0
     private var blockBoostHist = SnoreMetrics.emptyHistogram()
+    private var blockForegroundWindows = 0
     /// 鬧鐘響了之後不再統計（鈴聲會被麥克風收到）
     private var statsStopped = false
 
@@ -74,6 +75,9 @@ final class SleepMonitor: NSObject, ObservableObject {
     let maxClipsPerNight = 80
     let maxClipsPerLabelInWindow = 5
     let clipWindow: TimeInterval = 30 * 60
+    /// 同類片段至少間隔 3 分鐘：打鼾期開頭常有一串短事件，
+    /// 不設間隔時 5 段額度會在幾分鐘內用完，之後的長段落都沒有片段可聽
+    let minClipSpacing: TimeInterval = 3 * 60
     private var clipsTonight = 0
     private var recentClips: [String: [Date]] = [:]
 
@@ -664,13 +668,15 @@ final class SleepMonitor: NSObject, ObservableObject {
         blockHist = SnoreMetrics.emptyHistogram()
         blockBoostWindows = 0
         blockBoostHist = SnoreMetrics.emptyHistogram()
+        blockForegroundWindows = 0
     }
 
     private func makeBlock(end: Date, levels: (peak: Double, rms: Double)?) -> SnoreBlock {
         SnoreBlock(start: blockStart, end: end, windows: blockWindows, histogram: blockHist,
                    boostWindows: boostDisabled ? nil : blockBoostWindows,
                    boostHistogram: boostDisabled ? nil : blockBoostHist,
-                   peakDB: levels?.peak, rmsDB: levels?.rms)
+                   peakDB: levels?.peak, rmsDB: levels?.rms,
+                   foregroundWindows: blockForegroundWindows)
     }
 
     /// 結束目前這一段統計並存進 session，回傳這段期間的音量（心跳 log 也用它）
@@ -707,6 +713,7 @@ final class SleepMonitor: NSObject, ObservableObject {
         if !statsStopped {
             blockWindows += 1
             blockHist[SnoreMetrics.bin(for: tracked[TrackedSound.snoring.rawValue] ?? 0)] += 1
+            if UIApplication.shared.applicationState == .active { blockForegroundWindows += 1 }
         }
 
         // 關閉逾時的事件
@@ -776,7 +783,8 @@ final class SleepMonitor: NSObject, ObservableObject {
             return nil
         }
         let recent = recentClips[key, default: []].filter { date.timeIntervalSince($0) < clipWindow }
-        guard recent.count < maxClipsPerLabelInWindow else {
+        guard recent.count < maxClipsPerLabelInWindow,
+              recent.last.map({ date.timeIntervalSince($0) >= minClipSpacing }) ?? true else {
             recentClips[key] = recent
             return nil
         }

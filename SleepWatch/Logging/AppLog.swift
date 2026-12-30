@@ -37,6 +37,16 @@ final class AppLog: ObservableObject {
 
     private init() {}
 
+    /// 每 10 分鐘的例行心跳（Log 分頁「只看重點」會藏起來）。
+    /// 錯誤、恢復、事件、鬧鐘、整晚合計都另有自己的行，不會被藏。
+    nonisolated static func isRoutine(_ line: String) -> Bool {
+        let routinePrefixes = ["心跳", "體動：", "近10分最高信心", "增益 +20dB 對照",
+                               "音量：", "電量：", "片段完成"]
+        let message = line.split(separator: "]", maxSplits: 1).last
+            .map { $0.trimmingCharacters(in: .whitespaces) } ?? line
+        return routinePrefixes.contains { message.hasPrefix($0) }
+    }
+
     /// 從任何執行緒寫 log
     nonisolated static func post(_ s: String) {
         Task { @MainActor in AppLog.shared.append(s) }
