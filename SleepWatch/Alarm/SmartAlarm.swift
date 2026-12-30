@@ -68,7 +68,30 @@ enum AlarmNotifier {
         }
     }
 
+    static let ringingID = "smart-alarm-ringing"
+
+    /// 鬧鐘在鎖屏或背景響起時立刻發一則通知，點它就打開 App（鈴聲由 App 自己播，這則不出聲）
+    static func postRinging() async -> String {
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        guard settings.authorizationStatus == .authorized else {
+            return "響鈴通知未授權，要自己打開 App 關閉鬧鐘"
+        }
+        let content = UNMutableNotificationContent()
+        content.title = "鬧鐘響了"
+        content.body = "點這裡打開 SleepWatch，按「關閉鬧鐘」"
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)
+        do {
+            try await center.add(UNNotificationRequest(identifier: ringingID, content: content, trigger: trigger))
+            return "已發響鈴通知（點它打開 App）"
+        } catch {
+            return "響鈴通知失敗：\(error.localizedDescription)"
+        }
+    }
+
     static func cancel() {
-        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [id])
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [id, ringingID])
+        center.removeDeliveredNotifications(withIdentifiers: [ringingID])
     }
 }

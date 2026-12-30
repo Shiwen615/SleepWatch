@@ -164,7 +164,6 @@ final class SleepMonitor: NSObject, ObservableObject {
         }
         observeSystemEvents()
         startWatchdog()
-        UIApplicationIdle.disable()
         append("開始監測")
         setupAlarm()
         saveSnapshot()
@@ -222,6 +221,13 @@ final class SleepMonitor: NSObject, ObservableObject {
             alarmRinging = true
             // 備援通知留到按下「關閉鬧鐘」才取消：鈴聲沒被聽到時，最晚時間還有通知
             append("鬧鐘響了：\(reason)（\(Self.appStateDescription())，輸出 \(Self.routeDescription())，\(Self.volumeDescription())）")
+            if UIApplication.shared.applicationState != .active {
+                // 鎖屏時要先打開 App 才按得到「關閉鬧鐘」，給一則可以點的通知
+                Task { @MainActor [weak self] in
+                    let msg = await AlarmNotifier.postRinging()
+                    self?.append(msg)
+                }
+            }
         } catch {
             append("鬧鐘鈴聲播放失敗，保留備援通知：\(Self.describe(error))")
             resumeAfterAlarm()
@@ -329,7 +335,6 @@ final class SleepMonitor: NSObject, ObservableObject {
         let id = current?.id
         current = nil
         isRunning = false
-        UIApplicationIdle.enable()
         return id
     }
 
@@ -960,10 +965,4 @@ final class ResultsObserver: NSObject, SNResultsObserving {
     func request(_ request: SNRequest, didFailWithError error: Error) {
         onFailure(SleepMonitor.describe(error))
     }
-}
-
-/// 監測中避免螢幕自動鎖定造成麥克風中斷（使用者仍可手動鎖屏，背景音訊模式會維持錄音）
-enum UIApplicationIdle {
-    @MainActor static func disable() { UIApplication.shared.isIdleTimerDisabled = true }
-    @MainActor static func enable() { UIApplication.shared.isIdleTimerDisabled = false }
 }

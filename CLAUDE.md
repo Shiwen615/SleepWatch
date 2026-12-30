@@ -30,7 +30,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - `App/SleepWatchApp.swift`：`@main`，建立 `SessionStore` 與 `SleepMonitor`，連同 `AppLog.shared` 以 `environmentObject` 注入 `RootView`。`App/BuildInfo.swift` 由 CI 覆寫。
 - `Audio/SleepMonitor.swift`（`@MainActor`）：`AVAudioEngine` 麥克風 tap → `SNAudioStreamAnalyzer`（`.version1`，視窗 1.5s / overlap 0.5）。看每個 `TrackedSound` 類別自己的信心（不限 top-3），≥ 該類門檻（`AppSettings`，設定頁可調）才算事件；同 label 持續偵測就延長，超過 `eventGap`（打鼾 30s、其他 4s）關閉，`hits` 記聲數。事件開始時存 10 秒 AAC `.m4a`（含觸發前 3 秒 pre-roll；一次一段，每晚 80 段、同類 30 分鐘 5 段、同類間隔 ≥ 3 分鐘）。
   - 復原：監聽 interruption / routeChange / `AVAudioEngineConfigurationChange` / mediaServicesWereReset，重建 pipeline；60 秒看門狗檢查 buffer 是否還在流動並快照 session；每 10 分鐘寫心跳 log。
-  - 背景運作靠 `.playAndRecord` + `UIBackgroundModes: [audio, processing]`，監測期間關閉 idle timer。`processing` 是鎖屏後分類恢復正常時一起加的，因果未證實，保留它。
+  - 背景運作靠 `.playAndRecord` + `UIBackgroundModes: [audio, processing]`，監測期間不停用自動鎖定（基線每晚鎖屏；螢幕亮著 > 20% 的夜晚無效，見 `SnoreMetrics`）。`processing` 是鎖屏後分類恢復正常時一起加的，因果未證實，保留它。
 - `Audio/TapProcessor.swift`：tap 端狀態（analyzer、frame 位置、片段檔），全部限定在自己的序列 queue，`@unchecked Sendable`。tap block 在 nonisolated static func 建立，避免被推斷成 MainActor。
 - `Audio/ClipPlayer.swift`：播放片段前先做峰值正規化（片段通常非常小聲）。
 - `Motion/MotionRecorder.swift`：`CMMotionManager` 加速度 10 Hz，每 30 秒輸出 `MotionEpoch`（activity / peak / moves，單位 milli-g）。

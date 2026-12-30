@@ -14,6 +14,8 @@ enum SnoreMetrics {
     static let minCoverage = 0.95
     static let silentPeakDB = -119.0
     static let maxSilentFraction = 0.10
+    /// 基線每晚鎖屏（試錄第 1 晚螢幕意外整晚亮著）；睡前與起床各幾分鐘的前景是正常的
+    static let maxForegroundFraction = 0.20
 
     static func bin(for confidence: Double) -> Int {
         min(binCount - 1, max(0, Int((confidence + 1e-9) / binWidth)))
@@ -129,6 +131,9 @@ enum SnoreMetrics {
         }
         if monitored > 0, silent / monitored > maxSilentFraction {
             reasons.append("有 \(Int(silent / 60)) 分鐘完全靜音")
+        }
+        if let fg = foreground, fg > maxForegroundFraction {
+            reasons.append("螢幕亮著 \(Int((fg * 100).rounded()))% 的時間（要鎖屏）")
         }
         if sessions.contains(where: { $0.notes?.othersPresent == true }) {
             reasons.append("有其他人在場")

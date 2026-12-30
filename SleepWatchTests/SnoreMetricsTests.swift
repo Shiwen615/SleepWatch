@@ -109,10 +109,19 @@ final class SnoreMetricsTests: XCTestCase {
         let n = try XCTUnwrap(SnoreMetrics.nights([s], threshold: 0.4, calendar: cal).first)
         XCTAssertEqual(try XCTUnwrap(n.foregroundFraction), 1000.0 / 2400, accuracy: 0.001)
         XCTAssertTrue(SnoreMetrics.logLine(n).contains("前景 42%"))
+        XCTAssertTrue(n.invalidReasons.contains { $0.hasPrefix("螢幕亮著 42%") }, "\(n.invalidReasons)")
 
         let old = session(date(29, 23, 0), blocks: 4)
         let m = try XCTUnwrap(SnoreMetrics.nights([old], threshold: 0.4, calendar: cal).first)
         XCTAssertNil(m.foregroundFraction)
+        XCTAssertFalse(m.invalidReasons.contains { $0.hasPrefix("螢幕亮著") })
+
+        // 鎖屏的一晚：只有睡前與起床幾分鐘在前景，仍有效
+        var locked = session(date(30, 23, 0), blocks: 36)
+        for i in locked.snoreBlocks!.indices { locked.snoreBlocks![i].foregroundWindows = 0 }
+        locked.snoreBlocks![0].foregroundWindows = 400
+        let l = try XCTUnwrap(SnoreMetrics.nights([locked], threshold: 0.4, calendar: cal).first)
+        XCTAssertTrue(l.isValid, "\(l.invalidReasons)")
     }
 
     func testOldSessionsWithoutBlocksAreSkipped() {

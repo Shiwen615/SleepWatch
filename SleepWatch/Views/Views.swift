@@ -3,12 +3,23 @@ import Charts
 import AVFoundation
 
 struct RootView: View {
+    @EnvironmentObject var monitor: SleepMonitor
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var tab = 0
+
     var body: some View {
-        TabView {
-            MonitorView().tabItem { Label("監測", systemImage: "moon.zzz") }
-            HistoryView().tabItem { Label("紀錄", systemImage: "list.bullet") }
-            LogView().tabItem { Label("Log", systemImage: "terminal") }
-            SettingsView().tabItem { Label("設定", systemImage: "gearshape") }
+        TabView(selection: $tab) {
+            MonitorView().tabItem { Label("監測", systemImage: "moon.zzz") }.tag(0)
+            HistoryView().tabItem { Label("紀錄", systemImage: "list.bullet") }.tag(1)
+            LogView().tabItem { Label("Log", systemImage: "terminal") }.tag(2)
+            SettingsView().tabItem { Label("設定", systemImage: "gearshape") }.tag(3)
+        }
+        // 鬧鐘響了就切到監測頁，「關閉鬧鐘」在那裡（從鎖屏點通知打開時也一樣）
+        .onChange(of: monitor.alarmRinging) { ringing in
+            if ringing { tab = 0 }
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active, monitor.alarmRinging { tab = 0 }
         }
     }
 }
