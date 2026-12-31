@@ -93,8 +93,9 @@ struct SleepSession: Codable, Identifiable, Hashable {
 
 /// 會影響偵測結果的規則版本。改分類器、視窗、增益、合併規則、音訊 session、
 /// 建置用的 Xcode 版本時手動加 1；不同版本的夜晚不能直接比較。
+/// v2：建置改用 Xcode 26.3（原本 16.4），偵測程式沒改
 enum Detector {
-    static let version = 1
+    static let version = 2
 }
 
 /// 當晚的偵測條件，開始監測時自動記錄。跨晚比較時，除了 App 版本與 CI run 之外都應相同。
@@ -178,6 +179,9 @@ enum AppSettings {
     // 實驗功能（不穩定或耗電的功能預設關閉，測試時再開）
     static let experimentBoostKey = "experiment.boostCompare"
     static var experimentBoost: Bool { UserDefaults.standard.bool(forKey: experimentBoostKey) }
+    /// iOS 26 的系統鬧鐘（AlarmKit）取代 App 鈴聲與備援通知（T5.4）
+    static let experimentAlarmKitKey = "experiment.alarmKit"
+    static var experimentAlarmKit: Bool { UserDefaults.standard.bool(forKey: experimentAlarmKitKey) }
 
     // 智慧鬧鐘
     static let alarmEnabledKey = "alarm.enabled"

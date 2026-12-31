@@ -21,6 +21,8 @@ targets:
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "SleepWatch 在你睡覺時用麥克風偵測鼾聲與咳嗽，所有分析都在手機上進行。"
+        # AlarmKit 只有 iOS 26 以上才有，弱連結讓較舊的系統也能啟動
+        OTHER_LDFLAGS: ["$(inherited)", "-weak_framework", "AlarmKit"]
     info:
       path: SleepWatch/Info.plist
       properties:
@@ -28,6 +30,8 @@ targets:
         UIBackgroundModes: [audio, processing]
         BGTaskSchedulerPermittedIdentifiers: [com.wen.sleepwatch.analysis]
         CFBundleDisplayName: SleepWatch
+        # AlarmKit（iOS 26，實驗功能）：沒有這個 key 就不能排系統鬧鐘
+        NSAlarmKitUsageDescription: "SleepWatch 用系統鬧鐘在你設定的時間叫醒你，靜音與專注模式下也會響。"
   SleepWatchTests:
     type: bundle.unit-test
     platform: iOS

@@ -10,6 +10,10 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
+# Xcode 26（iOS 26 SDK）才有 AlarmKit；映像檔預設是 16.4。換版本要把 Detector.version 加 1
+env:
+  DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+
 jobs:
   build:
     runs-on: macos-15-intel  # arm64 runner 容量不足時排不到，改用 Intel
@@ -35,6 +39,14 @@ jobs:
 
       - name: Generate project
         run: xcodegen generate
+
+      - name: Toolchain and AlarmKit interface
+        continue-on-error: true
+        run: |
+          xcodebuild -version
+          F=$(find "$DEVELOPER_DIR/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk/System/Library/Frameworks/AlarmKit.framework" -name "arm64-apple-ios.swiftinterface" | head -1)
+          echo "interface: $F"
+          [ -n "$F" ] && head -n 1500 "$F"
 
       - name: Build (no code signing)
         run: |
@@ -85,7 +97,10 @@ jobs:
       - name: Unit tests (simulator)
         run: |
           set +e
-          DEST_ID=$(xcrun simctl list devices available | grep -m1 -E "^[[:space:]]+iPhone" | grep -oE "[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}")
+          # 優先用 iOS 26 的模擬器，沒有才用第一台 iPhone
+          LIST=$(xcrun simctl list devices available)
+          DEST_ID=$(echo "$LIST" | awk '/^-- iOS 26/{f=1;next} /^--/{f=0} f && /iPhone/' | grep -m1 -oE "[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}")
+          [ -z "$DEST_ID" ] && DEST_ID=$(echo "$LIST" | grep -m1 -E "^[[:space:]]+iPhone" | grep -oE "[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}")
           echo "Simulator: $DEST_ID"
           xcodebuild -project SleepWatch.xcodeproj \
             -scheme SleepWatch \
