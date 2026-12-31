@@ -31,6 +31,10 @@ final class SleepMonitor: NSObject, ObservableObject {
     @Published private(set) var mediaVolume: Float = 1
     static let lowAlarmVolume: Float = 0.5
     private var volumeObservation: NSKeyValueObservation?
+    /// AlarmKit 模式（實驗功能）：系統鬧鐘的 id 與最後看到的狀態。nil 表示用 App 鈴聲 + 備援通知
+    private var systemAlarmID: UUID?
+    private var systemAlarmState: String?
+    @Published private(set) var systemAlarmActive = false
 
     /// 各類別的信心門檻（開始監測時從設定讀取）
     private var thresholds: [String: Double] = [:]
@@ -194,22 +198,87 @@ final class SleepMonitor: NSObject, ObservableObject {
         current?.alarmWindowStart = plan.windowStart
         let f = { (d: Date) in d.formatted(date: .omitted, time: .shortened) }
         append("智慧鬧鐘：\(f(plan.windowStart))–\(f(plan.target))，窗口內近 1 分鐘 ≥ \(SmartAlarm.movesToWake) 個動作就響，最晚 \(f(plan.target))")
+        let useSystem = AppSettings.experimentAlarmKit && SystemAlarm.isSupported
+        if AppSettings.experimentAlarmKit && !useSystem {
+            append("系統鬧鐘：這個 iOS 不支援（要 iOS 26），改用 App 鈴聲")
+        }
         observeVolume()
         let vol = AVAudioSession.sharedInstance().outputVolume
         mediaVolume = vol
-        if vol < Self.lowAlarmVolume {
+        if useSystem {
+            append("鬧鈴：iOS 系統鬧鐘（AlarmKit），跟著鈴聲音量；排不成功才用 App 鈴聲（\(Self.volumeDescription())）")
+        } else if vol < Self.lowAlarmVolume {
             append("警告：媒體音量只有 \(Int((vol * 100).rounded()))%，鬧鈴可能叫不醒人（用側邊音量鍵調大）")
         } else {
             append("鬧鈴音量：\(Self.volumeDescription())")
         }
         let target = plan.target
         Task { @MainActor [weak self] in
+            if useSystem {
+                let removed = SystemAlarm.removeAll()
+                if removed > 0 { self?.append("清掉上次留下的系統鬧鐘 \(removed) 個") }
+                let result = await SystemAlarm.schedule(at: target)
+                guard let self else { return }
+                self.append(result.log)
+                if let id = result.id {
+                    if self.isRunning, self.alarmPlan != nil {
+                        self.systemAlarmID = id
+                        self.systemAlarmState = SystemAlarm.state(of: id)
+                        self.systemAlarmActive = true
+                    } else {
+                        SystemAlarm.remove(id)    // 排好之前就停止監測了
+                    }
+                    return
+                }
+                self.append("系統鬧鐘排不成功，改用 App 鈴聲與備援通知")
+            }
             let msg = await AlarmNotifier.schedule(at: target)
             self?.append(msg)
         }
     }
 
+    /// AlarmKit 模式：看系統鬧鐘的狀態變化（每 30–60 秒、中斷與回到前景時）。
+    /// 系統鬧鐘可能比 App 先響（App 被暫停），也可能已在鎖定畫面被停止
+    private func refreshSystemAlarm(_ context: String) {
+        guard isRunning, let id = systemAlarmID else { return }
+        let new = SystemAlarm.state(of: id)
+        guard new != systemAlarmState else { return }
+        let old = systemAlarmState
+        systemAlarmState = new
+        append("系統鬧鐘狀態：\(old ?? "—") → \(new ?? "已不在清單")（\(context)）")
+        if new == "alerting" {
+            if !alarmRinging, current?.alarmFired == nil { fireAlarm(reason: "到達設定時間（系統鬧鐘先響）") }
+            return
+        }
+        guard new == nil else { return }
+        if alarmRinging {
+            dismissAlarm(bySystem: true)
+        } else if let plan = alarmPlan, Date() >= plan.target.addingTimeInterval(-5) {
+            // 響過、也已經在系統畫面停止，App 這段時間被暫停沒看到
+            if current?.alarmFired == nil {
+                _ = closeBlock(at: Date())
+                statsStopped = true
+                current?.alarmFired = Date()
+                current?.alarmReason = "到達設定時間（系統鬧鐘）"
+            }
+            systemAlarmID = nil
+            systemAlarmActive = false
+            append("系統鬧鐘已響過並在系統畫面停止（App 當時被暫停，響起時間記成現在）")
+            saveSnapshot()
+        } else {
+            systemAlarmID = nil
+            systemAlarmActive = false
+            append("系統鬧鐘在響之前就不見了，改用 App 鈴聲與備援通知")
+            guard let target = alarmPlan?.target else { return }
+            Task { @MainActor [weak self] in
+                let msg = await AlarmNotifier.schedule(at: target)
+                self?.append(msg)
+            }
+        }
+    }
+
     private func checkAlarm() {
+        refreshSystemAlarm("定期檢查")
         guard isRunning, let plan = alarmPlan, !alarmRinging, current?.alarmFired == nil else { return }
         let now = Date()
         if now >= plan.windowStart, !alarmWindowLogged {
@@ -226,13 +295,23 @@ final class SleepMonitor: NSObject, ObservableObject {
         statsStopped = true
         current?.alarmFired = Date()
         current?.alarmReason = reason
+        alarmRinging = true
+        alarmInterruptions = 0
+        alarmInterruptedSince = nil
+        if let id = systemAlarmID {
+            fireSystemAlarm(id: id, reason: reason)
+        } else {
+            ringWithAppTone(reason: reason)
+        }
+        saveSnapshot()
+    }
+
+    /// App 自己的鈴聲
+    private func ringWithAppTone(reason: String) {
         // 錄音中（.playAndRecord + .measurement）喇叭可能被壓低音量，而試聽走的是 .playback。
         // 響鈴後的視窗本來就不計入，所以先停錄音，改走試聽時確認聽得到的路徑
         teardownPipeline()
         alarmParked = true
-        alarmRinging = true
-        alarmInterruptions = 0
-        alarmInterruptedSince = nil
         // 備援通知留到按下「關閉鬧鐘」才取消：鈴聲沒被聽到時，最晚時間還有通知
         if !startAlarmSound(fadeIn: 30, context: "鬧鐘響了：\(reason)") {
             retryAlarmSound(reason: "剛響鈴")
@@ -244,7 +323,35 @@ final class SleepMonitor: NSObject, ObservableObject {
                 self?.append(msg)
             }
         }
-        saveSnapshot()
+    }
+
+    /// AlarmKit 模式：由系統鬧鐘響與停止，錄音照常繼續（響鈴後的視窗不計入指標）。
+    /// 窗口內提早觸發時，改排一個馬上響的系統鬧鐘並取消最晚時間那個
+    private func fireSystemAlarm(id: UUID, reason: String) {
+        let early = alarmPlan.map { Date() < $0.target.addingTimeInterval(-5) } ?? false
+        guard early else {
+            append("鬧鐘響了：\(reason)（系統鬧鐘，狀態 \(SystemAlarm.state(of: id) ?? "已不在清單")）")
+            return
+        }
+        append("鬧鐘響了：\(reason)，改排一個馬上響的系統鬧鐘")
+        Task { @MainActor [weak self] in
+            let result = await SystemAlarm.schedule(at: Date().addingTimeInterval(2))
+            guard let self else { return }
+            self.append(result.log)
+            guard self.alarmRinging else {
+                if let newID = result.id { SystemAlarm.remove(newID) }    // 這段時間已經按了關閉
+                return
+            }
+            if let newID = result.id {
+                if let err = SystemAlarm.remove(id) { self.append("最晚時間的系統鬧鐘\(err)") }
+                self.systemAlarmID = newID
+                self.systemAlarmState = SystemAlarm.state(of: newID)
+            } else {
+                // 最晚時間的系統鬧鐘留著當備援
+                self.append("改用 App 鈴聲，最晚時間的系統鬧鐘保留")
+                self.ringWithAppTone(reason: reason)
+            }
+        }
     }
 
     /// 切到播放模式並開始鈴聲，成功回傳 true。播放模式切不過去（例如系統鬧鐘正在響，'!int'）時仍用目前的 session 試著播
@@ -321,14 +428,20 @@ final class SleepMonitor: NSObject, ObservableObject {
         }
     }
 
-    /// 使用者按下「關閉鬧鐘」。resume：恢復錄音（停止監測時不用）
-    func dismissAlarm(resume: Bool = true) {
+    /// 使用者按下「關閉鬧鐘」，或在系統鬧鐘畫面按了停止（bySystem）。resume：恢復錄音（停止監測時不用）
+    func dismissAlarm(resume: Bool = true, bySystem: Bool = false) {
         guard alarmRinging else { return }
         alarmPlayer.stop()
         alarmRinging = false
         AlarmNotifier.cancel()
+        if let id = systemAlarmID {
+            if let err = SystemAlarm.remove(id) { append("系統鬧鐘\(err)") }
+            systemAlarmID = nil
+            systemAlarmState = nil
+            systemAlarmActive = false
+        }
         let rang = current?.alarmFired.map { Int(Date().timeIntervalSince($0)) } ?? 0
-        append("鬧鐘已關閉（距離響起 \(rang) 秒，期間被中斷 \(alarmInterruptions) 次）")
+        append("\(bySystem ? "鬧鐘已在系統畫面停止" : "鬧鐘已關閉")（距離響起 \(rang) 秒，期間被中斷 \(alarmInterruptions) 次）")
         if resume { resumeAfterAlarm() }
     }
 
@@ -400,6 +513,12 @@ final class SleepMonitor: NSObject, ObservableObject {
         alarmParked = false
         volumeObservation?.invalidate()
         volumeObservation = nil
+        if let id = systemAlarmID {
+            if let err = SystemAlarm.remove(id) { append("系統鬧鐘\(err)") } else { append("已取消系統鬧鐘") }
+        }
+        systemAlarmID = nil
+        systemAlarmState = nil
+        systemAlarmActive = false
         AlarmNotifier.cancel()
         alarmPlan = nil
         stopWatchdog()
@@ -709,8 +828,12 @@ final class SleepMonitor: NSObject, ObservableObject {
             (UIApplication.protectedDataDidBecomeAvailableNotification, "裝置解鎖"),
         ]
         for (name, text) in names {
+            let foreground = name == UIApplication.willEnterForegroundNotification
             notificationTokens.append(nc.addObserver(forName: name, object: nil, queue: .main) { _ in
-                Task { @MainActor [weak self] in self?.append("App 狀態：\(text)") }
+                Task { @MainActor [weak self] in
+                    self?.append("App 狀態：\(text)")
+                    if foreground { self?.refreshSystemAlarm("回到前景") }
+                }
             })
         }
     }
@@ -725,7 +848,8 @@ final class SleepMonitor: NSObject, ObservableObject {
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
         switch type {
         case .began:
-            if alarmRinging {
+            refreshSystemAlarm("音訊被中斷")
+            if alarmRinging, alarmParked {      // App 鈴聲被打斷（系統鬧鐘模式下錄音照常，走一般的中斷處理）
                 alarmInterruptions += 1
                 alarmInterruptedSince = Date()
                 append("鬧鈴被中斷（多半是系統鬧鐘或來電）")
@@ -735,6 +859,7 @@ final class SleepMonitor: NSObject, ObservableObject {
         case .ended:
             append("中斷結束（shouldResume=\(shouldResume)）")
             alarmInterruptedSince = nil
+            refreshSystemAlarm("中斷結束")
             if alarmParked {
                 // 還沒按「關閉鬧鐘」就繼續響（不管 shouldResume）；錄音等關閉後再恢復
                 if alarmRinging { resumeAlarmSound(reason: "中斷結束") }

@@ -44,9 +44,12 @@ jobs:
         continue-on-error: true
         run: |
           xcodebuild -version
-          F=$(find "$DEVELOPER_DIR/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk/System/Library/Frameworks/AlarmKit.framework" -name "arm64-apple-ios.swiftinterface" | head -1)
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          echo "sdk: $SDK"
+          find "$SDK/System/Library/Frameworks/AlarmKit.framework" -maxdepth 4 | head -40
+          F=$(find "$SDK/System/Library/Frameworks/AlarmKit.framework" -name "*.swiftinterface" | grep -v private | head -1)
           echo "interface: $F"
-          [ -n "$F" ] && head -n 1500 "$F"
+          [ -n "$F" ] && head -n 2000 "$F"
 
       - name: Build (no code signing)
         run: |

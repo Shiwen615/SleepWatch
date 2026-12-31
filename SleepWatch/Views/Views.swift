@@ -64,7 +64,9 @@ struct MonitorView: View {
                     Label("鬧鐘 \(plan.windowStart.formatted(date: .omitted, time: .shortened))–\(plan.target.formatted(date: .omitted, time: .shortened))",
                           systemImage: "alarm")
                         .font(.caption).foregroundStyle(.orange)
-                    if monitor.mediaVolume < SleepMonitor.lowAlarmVolume {
+                    if monitor.systemAlarmActive {
+                        Text("系統鬧鐘已排好（跟著鈴聲音量）").font(.caption).foregroundStyle(.secondary)
+                    } else if monitor.mediaVolume < SleepMonitor.lowAlarmVolume {
                         Text("媒體音量 \(Int((monitor.mediaVolume * 100).rounded()))%：鬧鈴可能太小聲，按側邊音量鍵調大")
                             .font(.caption.bold()).foregroundStyle(.red)
                     }
@@ -114,6 +116,7 @@ struct AlarmSettingsCard: View {
     @AppStorage(AppSettings.alarmEnabledKey) private var enabled = false
     @AppStorage(AppSettings.alarmMinutesKey) private var minutes = AppSettings.defaultAlarmMinutes
     @AppStorage(AppSettings.alarmWindowKey) private var window = AppSettings.defaultAlarmWindow
+    @AppStorage(AppSettings.experimentAlarmKitKey) private var systemAlarm = false
 
     private var time: Binding<Date> {
         Binding(get: {
@@ -122,6 +125,17 @@ struct AlarmSettingsCard: View {
             let c = Calendar.current.dateComponents([.hour, .minute], from: d)
             minutes = (c.hour ?? 7) * 60 + (c.minute ?? 30)
         })
+    }
+
+    private var hint: String {
+        let latest = String(format: "%02d:%02d", minutes / 60, minutes % 60)
+        let how: String
+        if systemAlarm && SystemAlarm.isSupported {
+            how = "由 iOS 系統鬧鐘響（設定頁的實驗功能），跟著鈴聲音量，在鎖定畫面按停止。"
+        } else {
+            how = "鈴聲用媒體音量，30 秒內漸強；最晚時間起另有 10 則通知（跟著鈴聲音量）。"
+        }
+        return "\(windowStartText) 之後偵測到翻身就叫醒，最晚 \(latest) 一定響。\(how)iPhone 內建鬧鐘請設在最晚時間之後幾分鐘，不要同一分鐘。"
     }
 
     private var windowStartText: String {
@@ -139,7 +153,7 @@ struct AlarmSettingsCard: View {
                 Picker("喚醒窗口", selection: $window) {
                     ForEach([10, 20, 30, 45, 60], id: \.self) { Text("\($0) 分鐘").tag($0) }
                 }
-                Text("\(windowStartText) 之後偵測到翻身就叫醒，最晚 \(String(format: "%02d:%02d", minutes / 60, minutes % 60)) 一定響。鈴聲用媒體音量，30 秒內漸強；最晚時間起另有 10 則通知（跟著鈴聲音量）。iPhone 內建鬧鐘請設在最晚時間之後幾分鐘，不要同一分鐘。")
+                Text(verbatim: hint)
                     .font(.caption).foregroundStyle(.secondary)
                 Button("試聽鈴聲 5 秒") { monitor.testAlarmSound() }
                     .font(.caption)
