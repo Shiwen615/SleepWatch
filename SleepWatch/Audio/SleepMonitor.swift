@@ -20,6 +20,17 @@ final class SleepMonitor: NSObject, ObservableObject {
     /// 鬧鐘響的時候錄音先停（響鈴後的視窗本來就不計入打鼾指標），改用 .playback 播放
     private var alarmParked = false
     private var alarmWindowLogged = false
+    /// 鈴聲被系統鬧鐘、來電中斷的次數（關閉時寫進 log）
+    private var alarmInterruptions = 0
+    /// 鈴聲被中斷、還沒收到中斷結束的時間。中斷中重試沒有用（系統鬧鐘或通話佔著），等結束通知；
+    /// 系統不保證一定送結束通知，所以超過 5 分鐘看門狗就自己試
+    private var alarmInterruptedSince: Date?
+    private var alarmRetrying = false
+    private var alarmRetryTask: UIBackgroundTaskIdentifier = .invalid
+    /// 媒體音量（鬧鈴跟著它）。太小聲時監測畫面會提醒
+    @Published private(set) var mediaVolume: Float = 1
+    static let lowAlarmVolume: Float = 0.5
+    private var volumeObservation: NSKeyValueObservation?
 
     /// 各類別的信心門檻（開始監測時從設定讀取）
     private var thresholds: [String: Double] = [:]
@@ -183,6 +194,14 @@ final class SleepMonitor: NSObject, ObservableObject {
         current?.alarmWindowStart = plan.windowStart
         let f = { (d: Date) in d.formatted(date: .omitted, time: .shortened) }
         append("智慧鬧鐘：\(f(plan.windowStart))–\(f(plan.target))，窗口內近 1 分鐘 ≥ \(SmartAlarm.movesToWake) 個動作就響，最晚 \(f(plan.target))")
+        observeVolume()
+        let vol = AVAudioSession.sharedInstance().outputVolume
+        mediaVolume = vol
+        if vol < Self.lowAlarmVolume {
+            append("警告：媒體音量只有 \(Int((vol * 100).rounded()))%，鬧鈴可能叫不醒人（用側邊音量鍵調大）")
+        } else {
+            append("鬧鈴音量：\(Self.volumeDescription())")
+        }
         let target = plan.target
         Task { @MainActor [weak self] in
             let msg = await AlarmNotifier.schedule(at: target)
@@ -211,28 +230,95 @@ final class SleepMonitor: NSObject, ObservableObject {
         // 響鈴後的視窗本來就不計入，所以先停錄音，改走試聽時確認聽得到的路徑
         teardownPipeline()
         alarmParked = true
+        alarmRinging = true
+        alarmInterruptions = 0
+        alarmInterruptedSince = nil
+        // 備援通知留到按下「關閉鬧鐘」才取消：鈴聲沒被聽到時，最晚時間還有通知
+        if !startAlarmSound(fadeIn: 30, context: "鬧鐘響了：\(reason)") {
+            retryAlarmSound(reason: "剛響鈴")
+        }
+        if UIApplication.shared.applicationState != .active {
+            // 鎖屏時要先打開 App 才按得到「關閉鬧鐘」，給一則可以點的通知
+            Task { @MainActor [weak self] in
+                let msg = await AlarmNotifier.postRinging()
+                self?.append(msg)
+            }
+        }
+        saveSnapshot()
+    }
+
+    /// 切到播放模式並開始鈴聲，成功回傳 true。播放模式切不過去（例如系統鬧鐘正在響，'!int'）時仍用目前的 session 試著播
+    @discardableResult
+    private func startAlarmSound(fadeIn: TimeInterval, context: String) -> Bool {
+        var modeNote = ""
         do {
             try Self.activateAlarmPlayback()
         } catch {
-            append("鬧鐘改用播放模式失敗，沿用錄音模式：\(Self.describe(error))")
+            modeNote = "，播放模式失敗：\(Self.describe(error))"
         }
         do {
-            try alarmPlayer.start(fadeIn: 30)
-            alarmRinging = true
-            // 備援通知留到按下「關閉鬧鐘」才取消：鈴聲沒被聽到時，最晚時間還有通知
-            append("鬧鐘響了：\(reason)（\(Self.appStateDescription())，輸出 \(Self.routeDescription())，\(Self.volumeDescription())）")
-            if UIApplication.shared.applicationState != .active {
-                // 鎖屏時要先打開 App 才按得到「關閉鬧鐘」，給一則可以點的通知
-                Task { @MainActor [weak self] in
-                    let msg = await AlarmNotifier.postRinging()
-                    self?.append(msg)
+            try alarmPlayer.start(fadeIn: fadeIn)
+            append("\(context)（\(Self.appStateDescription())，輸出 \(Self.routeDescription())，\(Self.volumeDescription())\(modeNote)）")
+            return true
+        } catch {
+            append("\(context)：鈴聲播放失敗：\(Self.describe(error))\(modeNote)")
+            return false
+        }
+    }
+
+    /// 鈴聲被中斷（系統鬧鐘、來電）或停掉之後重新響。
+    /// 中斷結束時系統只短暫喚醒 App，背景沒有聲音在播就會被暫停，所以要立刻恢復，不能等看門狗
+    private func resumeAlarmSound(reason: String) {
+        guard alarmRinging, !alarmRetrying else { return }
+        if !startAlarmSound(fadeIn: 5, context: "鬧鐘恢復響鈴（\(reason)）") {
+            retryAlarmSound(reason: reason)
+        }
+    }
+
+    /// 在背景時間保護下每 3 秒重試，最多 10 次
+    private func retryAlarmSound(reason: String) {
+        guard alarmRinging, !alarmRetrying else { return }
+        alarmRetrying = true
+        if alarmRetryTask == .invalid {
+            alarmRetryTask = UIApplication.shared.beginBackgroundTask(withName: "AlarmRetry") { [weak self] in
+                Task { @MainActor in
+                    self?.append("鬧鐘重試的背景時間用完")
+                    self?.endAlarmRetryTask()
                 }
             }
-        } catch {
-            append("鬧鐘鈴聲播放失敗，保留備援通知：\(Self.describe(error))")
-            resumeAfterAlarm()
         }
-        saveSnapshot()
+        Task { @MainActor [weak self] in
+            await self?.alarmRetryLoop(reason: reason)
+        }
+    }
+
+    private func alarmRetryLoop(reason: String) async {
+        defer {
+            alarmRetrying = false
+            endAlarmRetryTask()
+        }
+        let maxAttempts = 10
+        for attempt in 1...maxAttempts {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard alarmRinging, alarmInterruptedSince == nil else { return }
+            if alarmPlayer.isPlaying { return }
+            if startAlarmSound(fadeIn: 5, context: "鬧鐘恢復響鈴（\(reason)，第 \(attempt)/\(maxAttempts) 次）") { return }
+        }
+        append("鬧鈴 \(maxAttempts * 3) 秒內都無法恢復，只剩備援通知")
+    }
+
+    private func endAlarmRetryTask() {
+        guard alarmRetryTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(alarmRetryTask)
+        alarmRetryTask = .invalid
+    }
+
+    private func observeVolume() {
+        guard volumeObservation == nil else { return }
+        volumeObservation = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) { _, change in
+            guard let v = change.newValue else { return }
+            Task { @MainActor [weak self] in self?.mediaVolume = v }
+        }
     }
 
     /// 使用者按下「關閉鬧鐘」。resume：恢復錄音（停止監測時不用）
@@ -242,7 +328,7 @@ final class SleepMonitor: NSObject, ObservableObject {
         alarmRinging = false
         AlarmNotifier.cancel()
         let rang = current?.alarmFired.map { Int(Date().timeIntervalSince($0)) } ?? 0
-        append("鬧鐘已關閉（響了 \(rang) 秒）")
+        append("鬧鐘已關閉（距離響起 \(rang) 秒，期間被中斷 \(alarmInterruptions) 次）")
         if resume { resumeAfterAlarm() }
     }
 
@@ -312,6 +398,8 @@ final class SleepMonitor: NSObject, ObservableObject {
         guard isRunning else { return nil }
         if alarmRinging { dismissAlarm(resume: false) }
         alarmParked = false
+        volumeObservation?.invalidate()
+        volumeObservation = nil
         AlarmNotifier.cancel()
         alarmPlan = nil
         stopWatchdog()
@@ -604,6 +692,7 @@ final class SleepMonitor: NSObject, ObservableObject {
                 guard let self else { return }
                 if self.alarmParked {
                     self.append("媒體服務重置（鬧鐘響鈴中，不重啟錄音）")
+                    self.resumeAlarmSound(reason: "媒體服務重置")
                     return
                 }
                 self.restartPipeline(reason: "媒體服務重置", recreateEngine: true)
@@ -636,11 +725,19 @@ final class SleepMonitor: NSObject, ObservableObject {
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
         switch type {
         case .began:
-            append("音訊被中斷（例如來電或 Siri）")
+            if alarmRinging {
+                alarmInterruptions += 1
+                alarmInterruptedSince = Date()
+                append("鬧鈴被中斷（多半是系統鬧鐘或來電）")
+            } else {
+                append("音訊被中斷（例如來電或 Siri）")
+            }
         case .ended:
             append("中斷結束（shouldResume=\(shouldResume)）")
+            alarmInterruptedSince = nil
             if alarmParked {
-                append("鬧鐘響鈴中，不重啟錄音")
+                // 還沒按「關閉鬧鐘」就繼續響（不管 shouldResume）；錄音等關閉後再恢復
+                if alarmRinging { resumeAlarmSound(reason: "中斷結束") }
                 return
             }
             // 看門狗可能已經先恢復了，不要把正常運作的 pipeline 拆掉
@@ -680,8 +777,13 @@ final class SleepMonitor: NSObject, ObservableObject {
         lastBufferCount = count
 
         if alarmParked {
-            // 錄音是刻意停的，不算停擺
-            if alarmRinging, watchdogTicks % heartbeatEvery == 0 {
+            // 錄音是刻意停的，不算停擺；鈴聲停了（沒收到中斷結束的通知）就重新響
+            let waitingForEnd = alarmInterruptedSince.map { Date().timeIntervalSince($0) < 5 * 60 } ?? false
+            if alarmRinging, !alarmPlayer.isPlaying, !alarmRetrying, !waitingForEnd {
+                alarmInterruptedSince = nil
+                append("看門狗：鬧鈴沒有在播")
+                resumeAlarmSound(reason: "看門狗")
+            } else if alarmRinging, watchdogTicks % heartbeatEvery == 0 {
                 let mins = current?.alarmFired.map { Int(Date().timeIntervalSince($0) / 60) } ?? 0
                 append("鬧鐘仍在響：已 \(mins) 分鐘（\(Self.appStateDescription())，輸出 \(Self.routeDescription())，\(Self.volumeDescription())）")
             }

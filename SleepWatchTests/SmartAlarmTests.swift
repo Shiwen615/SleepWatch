@@ -67,4 +67,24 @@ final class SmartAlarmTests: XCTestCase {
         let recent = [epoch(at: now.addingTimeInterval(-60), moves: 10), epoch(at: now.addingTimeInterval(-30), moves: 10)]
         XCTAssertNil(SmartAlarm.decide(plan: p, now: now, recent: recent))
     }
+
+    // 備援通知：從最晚時間起每分鐘一則，共 10 則；取消時要清掉全部加上響鈴通知
+    func testBackupNotificationsEveryMinuteFromTarget() {
+        let target = date(29, 7, 30)
+        let times = AlarmNotifier.backupTimes(target: target)
+        XCTAssertEqual(times.count, 10)
+        XCTAssertEqual(times.first, target)
+        XCTAssertEqual(times.last, target.addingTimeInterval(9 * 60))
+        for (a, b) in zip(times, times.dropFirst()) {
+            XCTAssertEqual(b.timeIntervalSince(a), 60, accuracy: 0.001)
+        }
+    }
+
+    func testBackupIDsAreUniqueAndIncludeRinging() {
+        let ids = AlarmNotifier.allIDs
+        XCTAssertEqual(Set(ids).count, ids.count)
+        XCTAssertEqual(ids.count, AlarmNotifier.backupCount + 1)
+        XCTAssertTrue(ids.contains(AlarmNotifier.id))   // 舊版只排這一則，升級後也要能取消
+        XCTAssertTrue(ids.contains(AlarmNotifier.ringingID))
+    }
 }

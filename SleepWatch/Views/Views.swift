@@ -64,6 +64,10 @@ struct MonitorView: View {
                     Label("鬧鐘 \(plan.windowStart.formatted(date: .omitted, time: .shortened))–\(plan.target.formatted(date: .omitted, time: .shortened))",
                           systemImage: "alarm")
                         .font(.caption).foregroundStyle(.orange)
+                    if monitor.mediaVolume < SleepMonitor.lowAlarmVolume {
+                        Text("媒體音量 \(Int((monitor.mediaVolume * 100).rounded()))%：鬧鈴可能太小聲，按側邊音量鍵調大")
+                            .font(.caption.bold()).foregroundStyle(.red)
+                    }
                 }
                 Spacer()
             }
@@ -135,7 +139,7 @@ struct AlarmSettingsCard: View {
                 Picker("喚醒窗口", selection: $window) {
                     ForEach([10, 20, 30, 45, 60], id: \.self) { Text("\($0) 分鐘").tag($0) }
                 }
-                Text("\(windowStartText) 之後偵測到翻身就叫醒，最晚 \(String(format: "%02d:%02d", minutes / 60, minutes % 60)) 一定響。鈴聲用媒體音量，30 秒內漸強。")
+                Text("\(windowStartText) 之後偵測到翻身就叫醒，最晚 \(String(format: "%02d:%02d", minutes / 60, minutes % 60)) 一定響。鈴聲用媒體音量，30 秒內漸強；最晚時間起另有 10 則通知（跟著鈴聲音量）。iPhone 內建鬧鐘請設在最晚時間之後幾分鐘，不要同一分鐘。")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("試聽鈴聲 5 秒") { monitor.testAlarmSound() }
                     .font(.caption)
