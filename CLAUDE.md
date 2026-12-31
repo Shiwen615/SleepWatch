@@ -11,7 +11,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 開發環境的限制（重要）
 - 開發機是 **Windows**，沒有 Xcode，本機**不能**編譯 iOS，也沒有 lint。單元測試（`SleepWatchTests/`，純邏輯：分期、鬧鐘）在 CI 的獨立 `test` job 用模擬器跑，失敗不擋 IPA；新增純函式邏輯時順手補測試。
-- 編譯在 **GitHub Actions macOS runner**（`.github/workflows/build-ios.yml`，`macos-15-intel`；arm64 runner 常排不到）上跑，產出未簽名的 IPA。repo 是 public（`Shiwen615/SleepWatch`）。CI 會把 commit SHA 與 run 編號寫進 `App/BuildInfo.swift`，顯示在設定頁與啟動 log。只改 `.md` 不會觸發 CI。
+- 編譯在 **GitHub Actions macOS runner**（`.github/workflows/build-ios.yml`，`macos-15-intel`；arm64 runner 常排不到）上跑，用 `DEVELOPER_DIR` 指定 Xcode 26.3（映像檔預設 16.4 沒有 AlarmKit；換 Xcode 版本要把 `Detector.version` 加 1），產出未簽名的 IPA。repo 是 public（`Shiwen615/SleepWatch`）。CI 會把 commit SHA 與 run 編號寫進 `App/BuildInfo.swift`，顯示在設定頁與啟動 log。只改 `.md` 不會觸發 CI。
 - gh 不在 Git Bash 的 PATH，用 `"/c/Program Files/GitHub CLI/gh.exe"`。
 - 安裝：在 Windows 上用 Sideloadly + Apple ID 簽名裝進 iPhone（免費帳號每 7 天要重簽一次）。完整環境設定見 `README.md`。
 - repo 是 public：逐晚的時刻、睡眠時數、醒來次數只寫進 `docs/nights.local.md`（已 gitignore，分析某一晚時先讀它），commit 訊息、註解與其他文件只寫技術結論（音量、信心、錯誤碼）。
@@ -38,7 +38,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - `Models/SessionStore.swift`：`Documents/sessions.json`（iso8601）+ `Documents/clips/`。啟動時復原未結束的 session（標記 `interrupted`）、清理過期與孤兒片段；JSON 解析失敗會先備份原檔。
 - `Models/Export.swift`：JSON / CSV 匯出。
 - `Logging/AppLog.swift`：見上方 Log 說明。
-- `Alarm/SmartAlarm.swift`：`AlarmPlan`、`SmartAlarm.decide`（窗口內體動觸發、最晚時間保底，純函式）、`AlarmNotifier`（本地通知備援）。`Alarm/AlarmPlayer.swift`：程式合成鈴聲、漸強循環播放。
+- `Alarm/SmartAlarm.swift`：`AlarmPlan`、`SmartAlarm.decide`（窗口內體動觸發、最晚時間保底，純函式）、`AlarmNotifier`（備援通知：最晚時間起每分鐘一則、共 10 則，29 秒鈴聲）。`Alarm/AlarmPlayer.swift`：程式合成鈴聲、漸強循環播放；被系統鬧鐘或來電中斷後由 `SleepMonitor` 重新響。`Alarm/SystemAlarm.swift`：AlarmKit 包裝（iOS 26，實驗開關），開啟時最晚時間由系統鬧鐘響、錄音照常，`SleepMonitor` 定期看它的狀態；iOS 26 以下全部編譯成「不支援」。
 - `Analysis/SleepStager.swift`：體動三態（清醒／有動作／安靜，純函式），入睡要之後 10 分鐘不是清醒且動作 ≤ 10。不提供睡眠效率與中途醒來。
 - `Analysis/SnoreMetrics.swift`：打鼾主要指標「每小時超標視窗數」、有效夜判定、同晚合併（中午 12 點為界），純函式。資料來自 `SleepSession.snoreBlocks`（每 10 分鐘的視窗數 + 打鼾信心直方圖 + 音量），門檻改了可重算。
 - 每晚的條件：`SleepSession.conditions`（自動：`Detector.version`、門檻、iOS、麥克風、build）與 `notes`（使用者：位置、有無他人、很累／晚睡、備註、起床評分）。改到偵測結果的程式要把 `Detector.version` 加 1。
