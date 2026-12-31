@@ -34,6 +34,7 @@ final class SleepMonitor: NSObject, ObservableObject {
     /// AlarmKit 模式（實驗功能）：系統鬧鐘的 id 與最後看到的狀態。nil 表示用 App 鈴聲 + 備援通知
     private var systemAlarmID: UUID?
     private var systemAlarmState: String?
+    private var systemAlarmReadError: String?
     @Published private(set) var systemAlarmActive = false
 
     /// 各類別的信心門檻（開始監測時從設定讀取）
@@ -223,7 +224,7 @@ final class SleepMonitor: NSObject, ObservableObject {
                 if let id = result.id {
                     if self.isRunning, self.alarmPlan != nil {
                         self.systemAlarmID = id
-                        self.systemAlarmState = SystemAlarm.state(of: id)
+                        self.systemAlarmState = (try? SystemAlarm.state(of: id)) ?? "scheduled"
                         self.systemAlarmActive = true
                     } else {
                         SystemAlarm.remove(id)    // 排好之前就停止監測了
@@ -241,7 +242,17 @@ final class SleepMonitor: NSObject, ObservableObject {
     /// 系統鬧鐘可能比 App 先響（App 被暫停），也可能已在鎖定畫面被停止
     private func refreshSystemAlarm(_ context: String) {
         guard isRunning, let id = systemAlarmID else { return }
-        let new = SystemAlarm.state(of: id)
+        let new: String?
+        do {
+            new = try SystemAlarm.state(of: id)
+            systemAlarmReadError = nil
+        } catch {
+            // 讀不到就維持原狀，下次再看；同一個錯誤只記一次
+            let text = Self.describe(error)
+            if text != systemAlarmReadError { append("讀取系統鬧鐘狀態失敗（\(context)）：\(text)") }
+            systemAlarmReadError = text
+            return
+        }
         guard new != systemAlarmState else { return }
         let old = systemAlarmState
         systemAlarmState = new
@@ -330,7 +341,9 @@ final class SleepMonitor: NSObject, ObservableObject {
     private func fireSystemAlarm(id: UUID, reason: String) {
         let early = alarmPlan.map { Date() < $0.target.addingTimeInterval(-5) } ?? false
         guard early else {
-            append("鬧鐘響了：\(reason)（系統鬧鐘，狀態 \(SystemAlarm.state(of: id) ?? "已不在清單")）")
+            let state: String
+            do { state = try SystemAlarm.state(of: id) ?? "已不在清單" } catch { state = "讀不到" }
+            append("鬧鐘響了：\(reason)（系統鬧鐘，狀態 \(state)）")
             return
         }
         append("鬧鐘響了：\(reason)，改排一個馬上響的系統鬧鐘")
@@ -345,7 +358,7 @@ final class SleepMonitor: NSObject, ObservableObject {
             if let newID = result.id {
                 if let err = SystemAlarm.remove(id) { self.append("最晚時間的系統鬧鐘\(err)") }
                 self.systemAlarmID = newID
-                self.systemAlarmState = SystemAlarm.state(of: newID)
+                self.systemAlarmState = (try? SystemAlarm.state(of: newID)) ?? "scheduled"
             } else {
                 // 最晚時間的系統鬧鐘留著當備援
                 self.append("改用 App 鈴聲，最晚時間的系統鬧鐘保留")

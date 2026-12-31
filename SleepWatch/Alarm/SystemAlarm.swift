@@ -54,11 +54,14 @@ enum SystemAlarm {
                     return (nil, "系統鬧鐘權限請求失敗：\(error.localizedDescription)")
                 }
             }
-            let alert = AlarmPresentation.Alert(
-                title: "起床時間",
-                stopButton: AlarmButton(text: "停止", textColor: .white, systemImageName: "stop.circle"),
-                secondaryButton: nil,
-                secondaryButtonBehavior: nil)
+            let alert: AlarmPresentation.Alert
+            if #available(iOS 26.1, *) {
+                alert = AlarmPresentation.Alert(title: "起床時間")    // 26.1 起停止按鈕由系統提供
+            } else {
+                alert = AlarmPresentation.Alert(
+                    title: "起床時間",
+                    stopButton: AlarmButton(text: "停止", textColor: .white, systemImageName: "stop.circle"))
+            }
             let attributes = AlarmAttributes<SleepAlarmMetadata>(
                 presentation: AlarmPresentation(alert: alert, countdown: nil, paused: nil),
                 metadata: nil,
@@ -87,11 +90,21 @@ enum SystemAlarm {
         #if canImport(AlarmKit)
         if #available(iOS 26.0, *) {
             let manager = AlarmManager.shared
-            if state(of: id) == "alerting" {
-                do { try manager.stop(id: id) } catch { return "停止失敗：\(error.localizedDescription)" }
+            // 讀不到清單時兩個都試：寧可多取消一次，也不要留下一個早上會響的鬧鐘
+            let current: String?
+            var readFailed = false
+            do { current = try state(of: id) } catch { current = nil; readFailed = true }
+            if current == "alerting" || readFailed {
+                do { try manager.stop(id: id) } catch {
+                    if !readFailed { return "停止失敗：\(error.localizedDescription)" }
+                }
             }
-            if state(of: id) != nil {
-                do { try manager.cancel(id: id) } catch { return "取消失敗：\(error.localizedDescription)" }
+            let after: String?
+            do { after = try state(of: id) } catch { after = "unknown" }
+            if after != nil {
+                do { try manager.cancel(id: id) } catch {
+                    if !readFailed { return "取消失敗：\(error.localizedDescription)" }
+                }
             }
             return nil
         }
@@ -103,7 +116,7 @@ enum SystemAlarm {
     static func removeAll() -> Int {
         #if canImport(AlarmKit)
         if #available(iOS 26.0, *) {
-            let ids = AlarmManager.shared.alarms.map(\.id)
+            let ids = ((try? AlarmManager.shared.alarms) ?? []).map(\.id)
             for id in ids { remove(id) }
             return ids.count
         }
@@ -111,11 +124,12 @@ enum SystemAlarm {
         return 0
     }
 
-    /// 目前狀態（scheduled / alerting / 其他狀態的名稱）；已不在清單上（響完被停止或取消）回傳 nil
-    static func state(of id: UUID) -> String? {
+    /// 目前狀態（scheduled / alerting / 其他狀態的名稱）；已不在清單上（響完被停止或取消）回傳 nil。
+    /// 讀清單失敗時 throw：呼叫端不能把它當成「鬧鐘不見了」
+    static func state(of id: UUID) throws -> String? {
         #if canImport(AlarmKit)
         if #available(iOS 26.0, *) {
-            guard let alarm = AlarmManager.shared.alarms.first(where: { $0.id == id }) else { return nil }
+            guard let alarm = try AlarmManager.shared.alarms.first(where: { $0.id == id }) else { return nil }
             switch alarm.state {
             case .alerting: return "alerting"
             case .scheduled: return "scheduled"

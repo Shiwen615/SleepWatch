@@ -40,16 +40,8 @@ jobs:
       - name: Generate project
         run: xcodegen generate
 
-      - name: Toolchain and AlarmKit interface
-        continue-on-error: true
-        run: |
-          xcodebuild -version
-          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-          echo "sdk: $SDK"
-          find "$SDK/System/Library/Frameworks/AlarmKit.framework" -maxdepth 4 | head -40
-          F=$(find "$SDK/System/Library/Frameworks/AlarmKit.framework" -name "*.swiftinterface" | grep -v private | head -1)
-          echo "interface: $F"
-          [ -n "$F" ] && head -n 2000 "$F"
+      - name: Toolchain
+        run: xcodebuild -version
 
       - name: Build (no code signing)
         run: |
