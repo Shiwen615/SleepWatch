@@ -20,6 +20,8 @@ final class SleepMonitor: NSObject, ObservableObject {
     /// 鬧鐘響的時候錄音先停（響鈴後的視窗本來就不計入打鼾指標），改用 .playback 播放
     private var alarmParked = false
     private var alarmWindowLogged = false
+    /// 最晚時間準時檢查一次（看門狗與體動 epoch 每 30–60 秒才檢查，App 鈴聲會晚最多 30 秒）
+    private var alarmTargetTimer: Timer?
     /// 鈴聲被系統鬧鐘、來電中斷的次數（關閉時寫進 log）
     private var alarmInterruptions = 0
     /// 鈴聲被中斷、還沒收到中斷結束的時間。中斷中重試沒有用（系統鬧鐘或通話佔著），等結束通知；
@@ -191,10 +193,17 @@ final class SleepMonitor: NSObject, ObservableObject {
         alarmRinging = false
         alarmWindowLogged = false
         alarmPlan = nil
+        alarmTargetTimer?.invalidate()
+        alarmTargetTimer = nil
         guard AppSettings.alarmEnabled,
               let plan = AlarmPlan.make(now: Date(), minutesOfDay: AppSettings.alarmMinutes,
                                         windowMinutes: AppSettings.alarmWindow) else { return }
         alarmPlan = plan
+        let timer = Timer(fire: plan.target.addingTimeInterval(0.5), interval: 0, repeats: false) { _ in
+            Task { @MainActor [weak self] in self?.checkAlarm() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        alarmTargetTimer = timer
         current?.alarmTarget = plan.target
         current?.alarmWindowStart = plan.windowStart
         let f = { (d: Date) in d.formatted(date: .omitted, time: .shortened) }
@@ -367,15 +376,10 @@ final class SleepMonitor: NSObject, ObservableObject {
         }
     }
 
-    /// 切到播放模式並開始鈴聲，成功回傳 true。播放模式切不過去（例如系統鬧鐘正在響，'!int'）時仍用目前的 session 試著播
+    /// 切到播放模式並開始鈴聲，成功回傳 true。播放模式切不過去時仍用目前的 session 試著播
     @discardableResult
     private func startAlarmSound(fadeIn: TimeInterval, context: String) -> Bool {
-        var modeNote = ""
-        do {
-            try Self.activateAlarmPlayback()
-        } catch {
-            modeNote = "，播放模式失敗：\(Self.describe(error))"
-        }
+        let modeNote = Self.activateAlarmPlayback().map { "，\($0)" } ?? ""
         do {
             try alarmPlayer.start(fadeIn: fadeIn)
             append("\(context)（\(Self.appStateDescription())，輸出 \(Self.routeDescription())，\(Self.volumeDescription())\(modeNote)）")
@@ -474,11 +478,34 @@ final class SleepMonitor: NSObject, ObservableObject {
         }
     }
 
-    /// 鬧鐘與試聽共用：mixWithOthers 讓背景也能啟用（不可混音的 session 在背景會被拒絕，'!int'）
-    private static func activateAlarmPlayback() throws {
+    /// 鬧鐘與試聽共用：切到 .playback（mixWithOthers 讓背景也能啟用）。
+    /// 背景中直接把還 active 的錄音 session 切過去會被拒絕（'!int'，旁邊沒有系統鬧鐘在響也一樣），
+    /// 這時先停用再啟用（中斷結束後在背景啟用是成功的）；還是不行就回到錄音用的 session，至少保持 active。
+    /// 回傳寫進 log 的附註，直接切換成功時是 nil
+    @discardableResult
+    private static func activateAlarmPlayback() -> String? {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-        try session.setActive(true)
+        let code = { (e: Error) in "code=\((e as NSError).code)" }
+        let direct: Error
+        do {
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try session.setActive(true)
+            return nil
+        } catch {
+            direct = error
+        }
+        let first = "直接切換播放模式失敗（\(code(direct))）"
+        do {
+            try session.setActive(false)
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try session.setActive(true)
+            return "\(first)，停用後重新啟用成功"
+        } catch {
+            let restored = (try? session.setCategory(.playAndRecord, mode: .measurement,
+                                                     options: [.mixWithOthers, .defaultToSpeaker])) != nil
+                && (try? session.setActive(true)) != nil
+            return "\(first)，停用後重試也失敗（\(describe(error))），\(restored ? "改用錄音模式播" : "錄音模式也啟用不了")"
+        }
     }
 
     /// 媒體音量（App 的聲音跟著它，不是鈴聲音量）
@@ -490,7 +517,7 @@ final class SleepMonitor: NSObject, ObservableObject {
     func testAlarmSound() {
         guard !alarmRinging else { return }
         if !isRunning {
-            try? Self.activateAlarmPlayback()
+            Self.activateAlarmPlayback()
         }
         do {
             try alarmPlayer.start(fadeIn: 0)
@@ -534,6 +561,8 @@ final class SleepMonitor: NSObject, ObservableObject {
         systemAlarmActive = false
         AlarmNotifier.cancel()
         alarmPlan = nil
+        alarmTargetTimer?.invalidate()
+        alarmTargetTimer = nil
         stopWatchdog()
         removeSystemObservers()
         motion.stop()
