@@ -24,6 +24,17 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 3. 在 `PROGRESS.md` 更新任務狀態。決策、任務順序、CI 上限與基線期間的限制都以它為準；決策改變時改「目前決策」，舊決策留在「歷史」並註明被哪個任務取代。
 4. `gh run download -n SleepWatch-ipa -D out`，再用 Sideloadly 安裝 `out\SleepWatch.ipa`。
 
+## 任務來源
+自主開發循環只從兩處取任務，先後如下：
+1. `PROGRESS.md` 未勾選的任務（「想法（未排程）」不算）。
+2. `docs/product/proposals/` 中 `status: approved` 且 `mode: auto` 的提案，依 priority。照 `.claude/skills/build-proposal/SKILL.md` 做，但計畫寫進提案檔即可，不必等同意。實作中發現要碰到 plan 的範圍，就停下並把 mode 改成 plan。
+
+- 兩處都沒有可做的就停下，回報在等什麼。
+- 循環自己想到的點子寫成 proposed 提案，不直接做，也不直接加進 `PROGRESS.md`。
+- 市調與批判（`/market-scan`、`/product-critique`）只在使用者要求時執行。
+- 提案的狀態、上限與凍結期規則見 `docs/product/README.md`。
+- `docs/product/` 可能有等 `/triage` 的未提交檔案，commit 時只加自己改的檔案。
+
 ## 架構
 資料流：`SleepMonitor`（錄音 + 分類 + 體動）→ 事件與體動寫進 `SleepSession` → 每 60 秒快照、停止時 `SessionStore.save` 存成 JSON → `Views` 讀取顯示。
 

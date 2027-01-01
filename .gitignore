@@ -9,3 +9,7 @@ SleepWatch/Info.plist
 
 # 本機筆記（逐晚睡眠資料），不公開
 *.local.md
+
+# 使用者的截圖、Log、感想，只提交範本
+docs/product/field-notes/*
+!docs/product/field-notes/TEMPLATE.md
