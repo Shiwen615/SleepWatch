@@ -152,7 +152,7 @@ Lee 2023 的部分作者持有 Asleep 公司股票，該公司產品在此研究
 - `processing` 是否真的修好鎖屏分類；目前沒有移除後的對照資料。
 - iOS 27 是否影響 iPhone 13 的內建分類器。
 - 內建分類器對打鼾的準確度，以及 iPhone 13 的 `isInputGainSettable`：都查不到。
-- Sideloadly 加免費帳號能否帶入 HealthKit；AlarmKit 經 Sideloadly 能否使用、是否中斷錄音。
+- Sideloadly 加免費帳號能否帶入 HealthKit。（AlarmKit 已有答案：經 Sideloadly 安裝可以取得權限並準時響；響鈴會中斷錄音，停止後恢復。見 `PROGRESS.md` T5.4，2027-01-01。）
 - 使用者自己的打鼾 CV 與逐夜自相關：現有資料無法估計，文獻也查不到自相關。
 - 整晚錄音的耗電數據：查不到公開實測，可用現有的電量心跳自行量測。
 - PSG-Audio 與 MPSSC 的資料授權；Withings 現價與隱私政策。
